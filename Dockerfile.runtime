@@ -1,13 +1,14 @@
-FROM node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4
-RUN apt-get update && apt-get upgrade -y \
-    && apt-get install -y --no-install-recommends util-linux ca-certificates \
-    && rm -rf /var/lib/apt/lists/* \
+FROM node:24.22.3-alpine3.24@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5
+RUN apk upgrade --no-cache \
+    && apk add --no-cache ca-certificates flock \
     && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /opt/yarn-v* \
     && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
-             /usr/local/bin/yarn /usr/local/bin/yarnpkg /usr/local/bin/pnpm /usr/local/bin/pnpx
+             /usr/local/bin/yarn /usr/local/bin/yarnpkg /usr/local/bin/pnpm /usr/local/bin/pnpx \
+    && /usr/bin/flock -n -F /tmp/runtime-build.lock node -e "require('node:sqlite')" \
+    && rm -f /tmp/runtime-build.lock
 WORKDIR /app
 COPY --chown=node:node src/ src/
 COPY --chown=node:node assets/ assets/
 USER node
 ENV NODE_ENV=production
-ENTRYPOINT ["flock", "-n", "-F", "/var/lib/telegram-bot/.runtime.lock", "node", "src/telegram.mjs"]
+ENTRYPOINT ["/usr/bin/flock", "-n", "-F", "/var/lib/telegram-bot/.runtime.lock", "node", "src/telegram.mjs"]
