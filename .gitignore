@@ -21,3 +21,19 @@ node_modules/
 
 # Local database and test secrets
 /var/
+
+# Local agent instructions
+/AGENTS.md
+/.agents/
+
+# Local project notes
+/START_HERE.md
+/START_HERE.cmd
+/PROJECT_BRIEF.md
+/IMPLEMENTATION_PLAN.md
+/docs/MODEL_ROUTING.md
+/docs/COURSE_BOT_DESIGN.md
+/docs/COURSE_EVOLUTION_PLAN.md
+/docs/COURSE_RELEASE_PLAN.md
+/docs/VPS_PLAN.md
+/docs/PAYKEEPER_PLAN.md
