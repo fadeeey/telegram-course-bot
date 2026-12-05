@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "environment": "staging",
+  "runId": 123456789,
+  "digest": "sha256:REPLACE_WITH_64_LOWERCASE_HEX_DIGEST",
+  "stateDir": "/srv/telegram-staging/state",
+  "compatible": true
+}

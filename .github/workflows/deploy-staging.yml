@@ -1,0 +1,45 @@
+name: Deploy staging
+on:
+  workflow_run:
+    workflows: [Checks]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Approved Checks run ID
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: telegram-staging-deploy
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: >-
+      vars.STAGING_DEPLOY_ENABLED == 'true' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch approved candidate to staging
+        env:
+          RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.run_id || github.event.workflow_run.id }}
+          STAGING_HOST: ${{ vars.STAGING_DEPLOY_HOST }}
+          STAGING_USER: ${{ vars.STAGING_DEPLOY_USER }}
+          STAGING_HOST_KEY: ${{ secrets.STAGING_DEPLOY_HOST_KEY }}
+          STAGING_KEY: ${{ secrets.STAGING_DEPLOY_KEY }}
+        run: |
+          set -eu
+          case "$RUN_ID" in ''|*[!0-9]*|0*) exit 1 ;; esac
+          case "$STAGING_HOST" in ''|*[!a-zA-Z0-9.-]*|-*) exit 1 ;; esac
+          case "$STAGING_USER" in ''|*[!a-zA-Z0-9_-]*|-*) exit 1 ;; esac
+          test -n "$STAGING_HOST_KEY"
+          test -n "$STAGING_KEY"
+          umask 077
+          mkdir -p "$RUNNER_TEMP/staging-ssh"
+          printf '%s\n' "$STAGING_HOST_KEY" > "$RUNNER_TEMP/staging-ssh/known_hosts"
+          printf '%s\n' "$STAGING_KEY" > "$RUNNER_TEMP/staging-ssh/key"
+          ssh -F /dev/null -i "$RUNNER_TEMP/staging-ssh/key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/staging-ssh/known_hosts" -o GlobalKnownHostsFile=/dev/null -- "$STAGING_USER@$STAGING_HOST" "$RUN_ID"

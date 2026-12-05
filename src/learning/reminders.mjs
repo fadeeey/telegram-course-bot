@@ -1,0 +1,283 @@
+import { createHash, randomUUID } from "node:crypto";
+import { addDays, day, instant, local, minute, parseTime, showTime } from "./time.mjs";
+import { buy, button, course, help, menu, migrate, requireThat, screen } from "./ui.mjs";
+
+const prefsButton = button("Уведомления", "preferences");
+const habitButton = button("Мои привычки", "habits");
+const profileButton = button("Профиль", "profile");
+const trainingButton = button("Расписание тренировок", "training");
+const kinds = { training: "Тренировки", homework: "Домашние задания", habit: "Привычки", checkin: "Короткие вопросы" };
+const softKinds = Object.keys(kinds).filter((kind) => kind !== "habit");
+const uuid = /^[a-f0-9-]{36}$/;
+
+export function createReminders(store, { family, profiles, blocks, outbox, username, enabled = false }) {
+  migrate(store, "reminders-1", `
+    CREATE TABLE notification_preferences (
+      account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+      enabled INTEGER NOT NULL DEFAULT 0, muted_until INTEGER, quiet_start INTEGER NOT NULL,
+      quiet_end INTEGER NOT NULL, disabled TEXT NOT NULL DEFAULT '[]'
+    ) STRICT;
+    CREATE TABLE habits (
+      id TEXT PRIMARY KEY, enrollment_id TEXT NOT NULL REFERENCES enrollments(id) ON DELETE CASCADE,
+      block_id TEXT NOT NULL, cadence TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL,
+      UNIQUE(enrollment_id,block_id)
+    ) STRICT;
+    CREATE TABLE habit_checks (
+      habit_id TEXT NOT NULL REFERENCES habits(id) ON DELETE CASCADE, occurrence TEXT NOT NULL,
+      state TEXT NOT NULL, checked_at INTEGER NOT NULL, PRIMARY KEY(habit_id,occurrence)
+    ) STRICT;
+  `);
+  const { config } = store;
+  const catalogFor = (enrollment) => Object.fromEntries(store.curriculum(enrollment).lessons.map((lesson) => [lesson.id, lesson]));
+  const editable = (id) => {
+    const access = family.access(id);
+    requireThat(["athlete", "shared"].includes(access?.role), "Эти настройки доступны на аккаунте участника.");
+    return access;
+  };
+  function preferences(id) {
+    return store.one("SELECT * FROM notification_preferences WHERE account_id=?", id) ??
+      { account_id: id, enabled: 0, muted_until: null, quiet_start: config.quietStart, quiet_end: config.quietEnd, disabled: "[]" };
+  }
+  function setPreferences(id, changes) {
+    editable(id);
+    const p = { ...preferences(id), ...changes };
+    store.run(`INSERT INTO notification_preferences VALUES (?,?,?,?,?,?)
+      ON CONFLICT (account_id) DO UPDATE SET enabled=excluded.enabled,muted_until=excluded.muted_until,
+        quiet_start=excluded.quiet_start,quiet_end=excluded.quiet_end,disabled=excluded.disabled`,
+    id, p.enabled, p.muted_until, p.quiet_start, p.quiet_end, p.disabled);
+    return p;
+  }
+  function habits(enrollment) {
+    return store.all("SELECT * FROM habits WHERE enrollment_id=? ORDER BY created_at", enrollment);
+  }
+  function putHabit(id, blockId, cadence) {
+    const access = editable(id);
+    const block = blocks.progress(id, blockId);
+    const catalog = catalogFor(access.id);
+    requireThat(catalog[blockId]?.habit && block.watched_at != null, "Привычка доступна после просмотра блока.");
+    requireThat(["daily", "training"].includes(cadence), "Выберите режим практики.");
+    store.run(`INSERT INTO habits VALUES (?,?,?,?,?,?)
+      ON CONFLICT(enrollment_id,block_id) DO UPDATE SET cadence=excluded.cadence,state='active'`,
+    randomUUID(), access.id, blockId, cadence, "active", store.now());
+    return store.one("SELECT * FROM habits WHERE enrollment_id=? AND block_id=?", access.id, blockId);
+  }
+  function occurrence(habit, zone, now) {
+    const date = local(now, zone).date;
+    if (habit.cadence === "daily") return date;
+    const training = trainingDates(habit.enrollment_id, zone, now).filter(({ start, end }) => now >= start - 2 * 60 * minute && now <= Math.max(end ?? start, start) + 3 * 60 * minute)
+      .sort((a, b) => Math.abs(now - a.start) - Math.abs(now - b.start))[0];
+    return training ? training.key : date + ":manual";
+  }
+  function mark(id, habitId, state) {
+    const { id: enrollment } = editable(id);
+    const habit = habits(enrollment).find((row) => row.id === habitId);
+    requireThat(habit?.state === "active" && ["done", "skip"].includes(state), "Эта привычка сейчас не отслеживается.");
+    const key = occurrence(habit, profiles.profile(enrollment).zone, store.now());
+    store.run(`INSERT INTO habit_checks VALUES (?,?,?,?)
+      ON CONFLICT (habit_id,occurrence) DO UPDATE SET state=excluded.state,checked_at=excluded.checked_at WHERE state<>excluded.state`,
+    habit.id, key, state, store.now());
+    store.event("habit_check", id, { block_id: habit.block_id, state }, "habit:" + habit.id + ":" + key + ":" + state);
+  }
+  function trainingDates(enrollment, zone, now) {
+    const here = local(now, zone);
+    const result = [];
+    for (const offset of [-1, 0, 1]) {
+      const date = addDays(here.date, offset);
+      const weekday = (here.weekday - 1 + offset + 7) % 7 + 1;
+      for (const slot of profiles.slots(enrollment)) {
+        if (slot.weekday !== weekday) continue;
+        result.push({ start: instant(date, slot.start_min, zone), end: slot.end_min == null ? null : instant(date, slot.end_min, zone),
+          key: date + ":" + slot.id });
+      }
+    }
+    return result;
+  }
+  function quietUntil(now, zone, p) {
+    const here = local(now, zone);
+    const start = p.quiet_start, end = p.quiet_end;
+    if (start === end) return now;
+    if (start < end && here.clock >= start && here.clock < end) return instant(here.date, end, zone);
+    if (start > end && here.clock >= start) return instant(addDays(here.date, 1), end, zone);
+    if (start > end && here.clock < end) return instant(here.date, end, zone);
+    return now;
+  }
+  function plansFor(id, access) {
+    const now = store.now();
+    const info = profiles.profile(access.id);
+    const zone = info.zone;
+    const here = local(now, zone);
+    const state = blocks.overview(id);
+    const catalog = catalogFor(access.id);
+    const step = state.steps.find(({ id: key }) => key === state.current);
+    const current = step?.watched_at != null && !["locked", "completed"].includes(step.state) && step.homework_status !== "done" ? catalog[step.id] : undefined;
+    const trainingSlots = trainingDates(access.id, zone, now);
+    const soft = (kind, identity, when, expires, data) => {
+      if (when > now + 2 * day || expires <= now) return;
+      outbox.enqueue({ key: kind + ":" + access.id + ":" + id + ":" + info.version + ":" + identity, recipient: id,
+        kind, dueAt: when, expiresAt: expires, data: { enrollment_id: access.id, profile_version: info.version, ...data } });
+    };
+    if (current && ["training", "observation", "repetition"].includes(current.practiceType)) {
+      for (const slot of trainingSlots) {
+        soft("training", current.id + ":before:" + slot.key, slot.start - config.trainingBeforeMinutes * minute, slot.start, { block: current.id, phase: "before" });
+        if (slot.end != null) soft("training", current.id + ":after:" + slot.key, slot.end + 20 * minute,
+          slot.end + config.trainingAfterMinutes * minute + 3 * 60 * minute, { block: current.id, phase: "after" });
+      }
+    }
+    const due = instant(here.date, config.reminderHour, zone);
+    const expires = instant(addDays(here.date, 1), 0, zone);
+    if (current && (current.practiceType === "reflection" || !trainingSlots.some(({ start }) => start >= now)) && now - step.watched_at >= day) {
+      soft("homework", current.id + ":" + here.date, due, expires, { block: current.id });
+    }
+    if (state.status === "pause" && Math.floor(Date.parse(here.date) / day) % 3 === 0) {
+      soft("checkin", here.date, due, expires, {});
+    }
+  }
+  function marketingAnchor(id) {
+    return store.one("SELECT max(created_at) at FROM events WHERE account_id=? AND type IN ('registration','program_opened','free_video_opened','free_video_confirmed','offer_opened','checkout','marketing_optin')", id)?.at;
+  }
+  function plan() {
+    if (!enabled) return;
+    for (const { account_id: id } of store.all("SELECT account_id FROM notification_preferences WHERE enabled=1 AND COALESCE(muted_until,0)<=?", store.now())) {
+      const access = family.access(id);
+      if (["athlete", "shared"].includes(access?.role) && !outbox.blocked(id) && !outbox.suppressed(id)) plansFor(id, access);
+    }
+    for (const { id, first_seen: first } of store.all("SELECT id,first_seen FROM accounts WHERE audience='adult' AND marketing=1")) {
+      if (family.access(id) || outbox.blocked(id) || outbox.suppressed(id)) continue;
+      const start = marketingAnchor(id) ?? first;
+      config.marketingDays.forEach((offset, index) => {
+        outbox.enqueue({ key: "marketing:" + id + ":" + index, recipient: id, kind: "marketing",
+          dueAt: start + offset * day, expiresAt: start + (offset + 2) * day, data: { dayOffset: offset, index } });
+      });
+    }
+  }
+  const link = (label, action) => username ? { inline_keyboard: [[{ text: label, url: "https://t.me/" + username + "?start=go_" + action }]] } : undefined;
+  function preparation(job) {
+    const { kind, data, recipient } = job;
+    const now = store.now();
+    if (kind === "block-open") {
+      const enrollment = store.one("SELECT e.* FROM enrollments e JOIN orders o ON o.id=e.order_id WHERE e.id=? AND o.status='paid'", data.enrollment_id);
+      if (!enrollment) return;
+      const target = enrollment.athlete_id ?? enrollment.buyer_id;
+      if (outbox.suppressed(target)) return;
+      const view = blocks.overview(target);
+      if (!view || view.enrollment_id !== enrollment.id || view.current !== data.block_id || view.status !== "active") return;
+      return { recipient: target, text: catalogFor(enrollment.id)[data.block_id].title + " открыт.", reply_markup: link("Открыть блок", "block_" + (/^[A-Za-z0-9_-]{1,55}$/.test(data.block_id) && !/^h_[a-f0-9]{32}$/.test(data.block_id) ? data.block_id : "h_" + createHash("sha256").update(data.block_id).digest("hex").slice(0, 32))) };
+    }
+    if (kind === "habit" || !enabled || outbox.suppressed(recipient)) return;
+    const access = family.access(recipient);
+    if (kind === "marketing") {
+      const user = store.account(recipient);
+      if (!user?.marketing || user.audience !== "adult" || access) return;
+      const dueAt = Math.max((marketingAnchor(recipient) ?? user.first_seen) + data.dayOffset * day,
+        quietUntil(now, config.zone, preferences(recipient)));
+      return { dueAt, text: data.index === 0 ? "Если хотите вернуться к курсу, бесплатный урок и программа ждут в боте. Вопросы можно задать в разделе помощи."
+        : "Если курс пока не подошёл, можно поделиться причиной или задать вопрос нам. Напоминания отключаются в «Настройках».",
+      reply_markup: link("Открыть настройки", "settings") };
+    }
+    if (!["athlete", "shared"].includes(access?.role) || access.id !== data.enrollment_id) return;
+    const p = preferences(recipient);
+    const info = profiles.profile(access.id);
+    if (!p.enabled || info.version !== data.profile_version || JSON.parse(p.disabled).includes(kind)) return;
+    if (p.muted_until > now) return;
+    const here = local(now, info.zone);
+    const last = instant(here.date, 0, info.zone);
+    const week = instant(addDays(here.date, -6), 0, info.zone);
+    const limits = store.one("SELECT count(*) weekly, sum(sent_at>=?) today FROM outbox WHERE recipient=? AND priority>=3 AND status='sent' AND sent_at>=?",
+      last, recipient, week);
+    if (limits.today || limits.weekly >= config.maxWeeklyReminders) return;
+    const state = blocks.overview(recipient);
+    if (data.block && (state.current !== data.block || state.status !== "active" || state.steps.find((step) => step.id === data.block).homework_status === "done")) return;
+    if (kind === "checkin" && state.status !== "pause") return;
+    const name = info.preferred || info.name;
+    const text = kind === "training"
+      ? data.phase === "before" ? "На ближайшей тренировке можно попробовать практику из текущего блока. Она доступна на главной." : "Как прошла тренировка? Если успел попробовать практику, можешь отметить это в задании."
+      : kind === "homework" ? "Как продвигается задание? Можно открыть его и выбрать посильный следующий шаг."
+        : "Как прошли последние тренировки? Можно вернуться к курсу или рассказать нам, если возникли сложности.";
+    const target = "course";
+    return { dueAt: quietUntil(now, info.zone, p), text: (name ? name + ", " + text[0].toLowerCase() + text.slice(1) : text),
+      reply_markup: link("На главную", target) };
+  }
+  function settings(id) {
+    const access = family.access(id);
+    const user = store.account(id);
+    const ownsParentOrder = store.one("SELECT id FROM orders WHERE buyer_id=? AND buyer_role='parent' LIMIT 1", id);
+    return screen("Настройки", [button("Как обращаться к вам", "account-name")], ["athlete", "shared"].includes(access?.role) && [profileButton, trainingButton],
+      ["athlete", "shared"].includes(access?.role) && [prefsButton],
+      !access && user?.audience === "athlete" && store.purchaseEligibility(id) === "available" && [buy],
+      !access && user?.audience === "adult" && (enabled || user.marketing) && [button(user.marketing ? "Отключить напоминания о курсе" : "Напомнить о курсе", user.marketing ? "marketing:off" : "marketing:ask")],
+      ownsParentOrder && [button("Мой заказ", "my-order")],
+      access && (access.role === "parent" || access.buyer_id === id) && access.role !== "locked" && [button("Семейный доступ", "family")],
+      [button("Правила курса", "rules-settings")],
+      [button("Подтверждения", "receipts"), button("Мои данные", "privacy")], [menu]);
+  }
+  function prefs(id) {
+    editable(id);
+    const p = preferences(id);
+    const disabled = JSON.parse(p.disabled);
+    return screen("Уведомления " + (p.enabled ? "включены" : "выключены") + "\nТихие часы " +
+      showTime(p.quiet_start) + "–" + showTime(p.quiet_end) + (p.muted_until > store.now() ? "\nНапоминания на паузе." : ""),
+    [button(p.enabled ? "Выключить" : "Включить", "pref:toggle", "primary"), button(p.muted_until > store.now() ? "Снять паузу" : "Пауза на неделю", "pref:mute")],
+    [button("Тихие часы", "pref:quiet")],
+    ...softKinds.map((kind) => [button((disabled.includes(kind) ? "Включить: " : "Отключить: ") + kinds[kind], "pref:kind:" + kind)]),
+    [button("Назад", "settings"), course]);
+  }
+  function habitList(id) {
+    const access = editable(id);
+    const list = habits(access.id);
+    const state = blocks.overview(id);
+    const catalog = catalogFor(access.id);
+    const options = state.steps.filter((step) => step.watched_at != null && catalog[step.id].habit && !list.some((h) => h.block_id === step.id));
+    return screen("Мои привычки\nЗдесь можно сохранить практику из урока и отмечать, когда получилось её попробовать.",
+      ...list.map((h) => [button(catalog[h.block_id].habit + (h.state === "active" ? "" : " · на паузе"), "habit:item:" + h.id)]),
+      ...options.map(({ id, title }) => [button("Добавить из «" + title + "»", "habit:add:" + id)]), [course, help]);
+  }
+  function habitCard(id, habit) {
+    const catalog = catalogFor(editable(id).id);
+    const history = store.all("SELECT state,checked_at FROM habit_checks WHERE habit_id=? ORDER BY checked_at DESC LIMIT 7", habit.id);
+    const recent = store.one("SELECT count(*) n FROM habit_checks WHERE habit_id=? AND state='done' AND checked_at>=?", habit.id, store.now() - 14 * day).n;
+    const zone = profiles.profile(editable(id).id).zone;
+    return screen(catalog[habit.block_id].habit + "\n" + (habit.cadence === "daily" ? "Ежедневно" : "На тренировках") +
+      "\nПопыток за последние 14 дней: " + recent + (history.length ? "\n\nПоследние отметки\n" +
+        history.map((row) => local(row.checked_at, zone).date + " · " + (row.state === "done" ? "Попробовал" : "Пропустил")).join("\n") : ""),
+    habit.state === "active" && [button("Попробовал", "habit:done:" + habit.id, "success"), button("Пропустить", "habit:skip:" + habit.id)],
+    [button(habit.state === "active" ? "На паузу" : "Возобновить", "habit:pause:" + habit.id),
+      button("Изменить частоту", "habit:add:" + habit.block_id)],
+    habit.state !== "ended" && [button("Завершить отслеживание", "habit:end:" + habit.id, "danger")], [habitButton, course]);
+  }
+  function handle({ id, action, input, form, begin, clear }) {
+    if (action === "telegram:block" || action === "telegram:unblock") {
+      outbox.updateBlocked(id, action === "telegram:block");
+      if (action === "telegram:block") store.run("UPDATE accounts SET marketing=0 WHERE id=?", id);
+      return;
+    }
+    if (action === "settings") { if (form?.kind === "account-name" || /^(?:profile|train):/.test(form?.kind ?? "") || form?.kind === "pref:quiet") clear(); return settings(id); }
+    const [, operation, key, value] = action.split(":");
+    if (action === "preferences") { if (form?.kind === "pref:quiet") clear(); return prefs(id); }
+    if (action.startsWith("pref:") || (action === "input" && form?.kind === "pref:quiet")) {
+      const current = preferences(id);
+      if (operation === "toggle") setPreferences(id, { enabled: Number(!current.enabled) });
+      if (operation === "mute") setPreferences(id, { muted_until: current.muted_until > store.now() ? null : store.now() + 7 * day });
+      if (operation === "kind" && Object.hasOwn(kinds, key)) {
+        const set = new Set(JSON.parse(current.disabled));
+        if (set.has(key)) set.delete(key); else set.add(key);
+        setPreferences(id, { disabled: JSON.stringify([...set]) });
+      }
+      if (operation === "quiet") {
+        editable(id);
+        begin("pref:quiet");
+        return screen("Укажите тихие часы, например 21:00–09:00.", [button("Назад", "preferences")]);
+      }
+      if (action === "input") {
+        const [from, to, extra] = (input ?? "").split(/\s*[-–—]\s*/).map(parseTime);
+        requireThat(from !== undefined && to !== undefined && extra === undefined && (input ?? "").split(/[-–—]/).length === 2,
+          "Укажите интервал в формате 21:00–09:00.");
+        setPreferences(id, { quiet_start: from, quiet_end: to });
+        clear();
+      }
+      return prefs(id);
+    }
+    if (action === "habits" || action.startsWith("habit:")) return blocks.handle({ id, action: "course", clear });
+
+  }
+  return { handle, plan, preparation, preferences, putHabit, mark, setPreferences, quietUntil };
+}

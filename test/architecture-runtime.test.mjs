@@ -1,0 +1,37 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createArchitectureSession } from '../src/architecture/runtime.mjs';
+
+test('session uses real course handlers, exact 168 hour opening and uncertain delivery', async t => {
+  const s=createArchitectureSession({startAt:1000}); t.after(()=>s.close());
+  const act=action=>s.dispatch({accountId:1,action}).result;
+  act('start'); act('checkout'); const order=s.inspect(1).order;
+  act(`buy-role:${order.id}:athlete`); act(`pay-athlete:${order.id}`);
+  assert.match(act('receipts').text,/оплата была подтверждена/i);
+  const payment = await s.deliver();
+  assert.equal(payment.jobs.find(j => j.kind === 'payment').status, 'sent');
+  assert.equal(payment.sent[0].text, 'Доступ к курсу открыт');
+  const gate=s.dispatch({accountId:1,action:'video:lesson-1'});
+  assert.match(gate.result.text,/Как проходить курс/);
+  assert.deepEqual(gate.trace.transitions,[]);
+  const video=s.dispatch({accountId:1,action:'rules-accept'});
+  assert.equal(video.trace.transitions[0].transitionId,'course-open');
+  const watched=s.dispatch({accountId:1,action:'watch:lesson-1'});
+  assert.deepEqual(watched.trace.transitions[0].ruleIds,['course-started']);
+  const buttons=watched.result.reply_markup.inline_keyboard.flat().map(b=>b.callback_data);
+  assert.ok(buttons.includes('hw:lesson-1:done')); assert.ok(buttons.includes('support-homework:lesson-1'));
+  const finished=s.dispatch({accountId:1,action:'hw:lesson-1:done'});
+  assert.equal(finished.trace.transitions[1].transitionId,'course-finish');
+  assert.deepEqual(finished.trace.transitions[1].effects,['complete-block','schedule-next']);
+  const duplicate=s.dispatch({accountId:1,action:'finish:lesson-1'});
+  assert.deepEqual(duplicate.trace.transitions,[]);
+  const pause=act('course');
+  assert.ok(pause.reply_markup.inline_keyboard.flat().some(b=>b.text==='Блоки курса' && b.callback_data==='blocks'));
+  const delay=168*60*60*1000; s.advance(delay-1);
+  assert.equal(s.inspect(1).course.status,'pause');
+  s.advance(1); assert.equal(s.inspect(1).course.status,'active');
+  const delivery=await s.deliver({failure:{}});
+  assert.deepEqual(delivery.transitions.map(t=>t.transitionId),['delivery-pending-leased','delivery-leased-uncertain']);
+  assert.equal(s.jobs().find(j=>j.kind==='block-open').status,'uncertain');
+  await s.deliver(); assert.equal(s.jobs().find(j=>j.kind==='block-open').status,'uncertain');
+});

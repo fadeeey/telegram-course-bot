@@ -1,0 +1,36 @@
+services:
+  telegram:
+    image: ${RUNTIME_IMAGE:?Specify repository@sha256 digest}
+    init: true
+    user: "1000:1000"
+    read_only: true
+    restart: unless-stopped
+    stop_grace_period: 60s
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: 1.0
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      TELEGRAM_DEPLOY_CONTRACT: /run/config/deploy-contract.json
+      TELEGRAM_ENV_FILE: /run/secrets/bot.env
+      TELEGRAM_STATE_FILE: /var/lib/telegram-bot/telegram-offset.json
+      COURSE_MEDIA_DIR: /app/course-media
+    volumes:
+      - ${RUNTIME_STATE_DIR:?}:/var/lib/telegram-bot
+      - ${RUNTIME_CONTENT_DIR:?}:/app/course-media:ro
+      - ${RUNTIME_CONTRACT:?}:/run/config/deploy-contract.json:ro
+      - ${RUNTIME_SECRET_FILE:?}:/run/secrets/bot.env:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8082/healthz').then(r=>{if(!r.ok)process.exitCode=1}).catch(()=>{process.exitCode=1})"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s

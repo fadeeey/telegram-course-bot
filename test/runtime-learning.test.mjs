@@ -1,0 +1,44 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, copyFileSync, rmSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
+import { run } from '../src/telegram.mjs';
+
+test('synthetic learning run retries 429 and grants mock access via observed menu callbacks', { timeout: 10000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'learning-runtime-')), media = join(dir, 'media'); mkdirSync(media);
+  for (let i = 1; i <= 6; i++) copyFileSync(new URL('../assets/paid.mp4', import.meta.url), join(media, `lesson-${i}.mp4`));
+  const old = { ...process.env }; for (const key of Object.keys(process.env)) if (/^(TELEGRAM_|LEARNING_|PAYKEEPER_|COURSE_)/.test(key)) delete process.env[key];
+  Object.assign(process.env, { TELEGRAM_BOT_TOKEN: '123456:synthetic_test_token', TELEGRAM_BOT_USERNAME: 'synthetic_bot', TELEGRAM_COURSE_MODE: 'learning', TELEGRAM_STATE_FILE: join(dir, 'offset.json'), COURSE_MEDIA_DIR: media, LEARNING_SECRET: 'a'.repeat(64) });
+  const controller = new AbortController(), requests = [], fields = [], expected = ['buy', 'payment-options', 'checkout', /^buy-role:.*:parent$/, /^pay-parent:/];
+  let poll = 0, update = 0, messageId = 0, buttons = [];
+  const request = async (target, options) => {
+    const url = new URL(target); assert.equal(url.origin, 'https://api.telegram.org'); assert.match(url.pathname, /^\/bot123456:synthetic_test_token\//);
+    const method = url.pathname.split('/').pop(); const body = typeof options.body === 'string' ? JSON.parse(options.body) : {}; requests.push(method); fields.push(body);
+    let result = true;
+    if (method === 'getMe') result = { id: 123456, username: 'synthetic_bot' };
+    else if (method === 'getWebhookInfo') result = { url: '' };
+    else if (method === 'sendMessage') { messageId++; buttons = body.reply_markup?.inline_keyboard?.flat() ?? []; result = { message_id: messageId }; }
+    else if (method === 'editMessageText') { buttons = body.reply_markup?.inline_keyboard?.flat() ?? []; result = true; }
+    else if (method === 'getUpdates') {
+      poll++;
+      if (poll === 1) return new Response(JSON.stringify({ ok: false, error_code: 429, parameters: { retry_after: 0 } }), { status: 429 });
+      if (update === 0) result = [{ update_id: ++update, message: { chat: { id: 11, type: 'private' }, from: { id: 11 }, text: '/start' } }];
+      else if (update === 1) result = [{ update_id: ++update, message: { chat: { id: 11, type: 'private' }, from: { id: 11 }, text: 'Тест' } }];
+      else if (update - 2 < expected.length) {
+        const want = expected[update - 2]; const chosen = buttons.find(b => typeof b.callback_data === 'string' && (typeof want === 'string' ? b.callback_data === want : want.test(b.callback_data)));
+        assert.ok(chosen, `missing callback ${want}; available: ${buttons.map(b => b.callback_data)}`);
+        result = [{ update_id: ++update, callback_query: { id: `q${update}`, from: { id: 11 }, data: chosen.callback_data, message: { message_id: messageId, chat: { id: 11, type: 'private' }, has_protected_content: true } } }];
+      } else { controller.abort(); result = []; }
+    }
+    return new Response(JSON.stringify({ ok: true, result }), { headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    await run(controller.signal, { request });
+    assert.equal(poll, 9); assert.equal(JSON.parse(readFileSync(join(dir, 'offset.json'))).offset, 8);
+    const db = new DatabaseSync(join(dir, 'telegram-learning-123456.sqlite'), { readOnly: true });
+    try { assert.equal(db.prepare('SELECT count(*) n FROM payments').get().n, 1); assert.equal(db.prepare('SELECT count(*) n FROM enrollments').get().n, 1); } finally { db.close(); }
+    assert.ok(fields.some(f => typeof f.text === 'string' && /курс|доступ/i.test(f.text)));
+  } finally { for (const key of Object.keys(process.env)) delete process.env[key]; Object.assign(process.env, old); rmSync(dir, { recursive: true, force: true }); }
+});

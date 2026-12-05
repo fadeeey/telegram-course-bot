@@ -1,0 +1,26 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { openLearningStore } from "../src/learning/store.mjs";
+import { createLearningDialog } from "../src/learning/dialog.mjs";
+
+test("учёт входов, ввод промокода и оплата через обычный диалог", (t) => {
+  const store = openLearningStore(":memory:", { secret: "fixture" });
+  t.after(() => store.close());
+  const flow = createLearningDialog(store, { botId: 1 });
+  store.createPromo({ code: "TEAM-26-ZP", campaign: "group-26" });
+  flow(55, "start", "src_site", { updateId: 1, user: { first_name: "Ира" } });
+  assert.equal(store.account(55).source, "site");
+  assert.match(flow(55, "buy").text, /себе или ребёнку/);
+  assert.match(flow(55, "buyer").text, /3\s999/);
+  flow(55, "promo");
+  assert.match(flow(55, "input", "invalid").text, /недействителен/);
+  const invoice = flow(55, "input", "TEAM-26-ZP");
+  assert.match(invoice.text, /2\s999/);
+  const pickParent = invoice.reply_markup.inline_keyboard.flat().find(({ callback_data }) => callback_data.endsWith(":parent"));
+  const pay = flow(55, pickParent.callback_data).reply_markup.inline_keyboard[0][0].callback_data;
+  assert.match(flow(56, pay).text, /не найден/);
+  assert.match(flow(55, pay, undefined, { updateId: 2 }).text, /Что дальше\?/);
+  assert.match(flow(55, pay, undefined, { updateId: 2 }).text, /уже обработано/);
+  assert.equal(store.one("SELECT count(*) n FROM enrollments").n, 1);
+  assert.equal(store.one("SELECT campaign FROM orders").campaign, "group-26");
+});

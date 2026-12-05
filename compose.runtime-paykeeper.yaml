@@ -1,0 +1,7 @@
+# Explicit sandbox-only option, never load for other payment modes.
+services:
+  telegram:
+    environment:
+      PAYKEEPER_CALLBACK_LISTEN_HOST: 0.0.0.0
+    ports:
+      - "127.0.0.1:${PAYKEEPER_LOOPBACK_PORT:?Set a dedicated sandbox callback port}:8090"

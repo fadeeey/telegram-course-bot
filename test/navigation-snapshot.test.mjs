@@ -1,0 +1,44 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {buildNavigationSnapshot} from '../src/architecture/navigation-snapshot.mjs';
+
+const getAction=(s,key)=>s.actions.find(a=>a.inputPattern===key&&a.sources[0].file.startsWith('src/learning/'));
+const targets=(s,a)=>s.outcomes.filter(o=>o.actionId===a.id).flatMap(o=>o.targetMessageIds.map(id=>({message:s.messages.find(m=>m.id===id),when:o.when})));
+test('navigation binds concrete settings, back, and course alternatives to their own targets',()=>{
+  const s=buildNavigationSnapshot();
+  const settings=targets(s,getAction(s,'settings'));
+  assert.ok(settings.some(x=>x.message.content.template==='Настройки' && x.message.sources[0].file.endsWith('reminders.mjs')));
+  const rules=targets(s,getAction(s,'rules-settings'));
+  assert.ok(rules.some(x=>x.message.content.template.startsWith('Как проходить курс') && x.message.keyboard.some(b=>b.payloadTemplate==='settings')));
+  const courseAction=getAction(s,'course');
+  const courseOutcomes=s.outcomes.filter(o=>o.actionId===courseAction.id);
+  const noAccess=courseOutcomes.filter(o=>o.when.some(c=>c.includes("(action==='course'||action==='start')&&!a")) && !o.when.some(c=>c.startsWith('!(')));
+  assert.ok(noAccess.some(o=>o.result==='no_message' && o.certainty==='direct' && o.targetMessageIds.length===0));
+  assert.ok(!noAccess.some(o=>o.targetMessageIds.length));
+  const course=targets(s,courseAction);
+  assert.ok(course.some(x=>x.message.content.template.startsWith('Привязка отозвана') && x.when.some(c=>c.includes("a.role==='locked'"))));
+  assert.ok(course.some(x=>x.message.content.template.startsWith('Главная') && x.when.some(c=>c.includes("!(a.role==='locked')"))));
+  assert.ok(s.inbound.some(i=>i.kind==='command' && i.routes.some(r=>r.actionPattern==='settings' && r.targetMessageIds.length)));
+  assert.ok(s.inbound.some(i=>i.kind==='deep-link' && i.routes.some(r=>r.actionPattern==='child-start' && r.targetMessageIds.length)));
+  const provider=getAction(s,'provider-*:*');
+  const providerOutcomes=s.outcomes.filter(o=>o.actionId===provider.id);
+  assert.ok(providerOutcomes.some(o=>o.result==='effect' && o.effects.some(id=>s.effects.find(e=>e.id===id)?.kind==='delegate-payment-request') && o.when.some(c=>c.startsWith('!(active?.id'))));
+  assert.ok(providerOutcomes.some(o=>o.result==='message' && o.when.some(c=>c.startsWith('(active?.id'))));
+  assert.ok(getAction(s,'marketing:off')); assert.ok(getAction(s,'marketing:ask'));
+  assert.ok(s.messages.some(m=>m.content.kind==='rich-message'));
+  assert.ok(s.outcomes.every(o=>['direct','inferred','unknown'].includes(o.certainty) && o.evidence?.sources?.length));
+  const start=s.inbound.find(i=>i.kind==='command' && i.routes.some(r=>r.actionPattern==='start'));
+  assert.ok(start.routes.filter(r=>r.actionPattern==='start').every(r=>['inferred','unknown'].includes(r.certainty)));
+});
+test('unknown callback remains an explicit diagnostic instead of a guessed edge',t=>{
+  const root=mkdtempSync(join(tmpdir(),'nav-test-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+  mkdirSync(join(root,'src','learning'),{recursive:true});
+  writeFileSync(join(root,'src','learning','fixture.mjs'),`function render(){ return screen('Hi',[button('Go','missing')]); }`);
+  const s=buildNavigationSnapshot({root});const action=getAction(s,'missing');assert.ok(action);
+  assert.ok(s.outcomes.some(o=>o.actionId===action.id && o.result==='unknown' && o.targetMessageIds.length===0));
+  assert.ok(s.completeness.unresolved.some(d=>d.kind==='unresolved-action'&&d.detail==='missing'));
+  assert.equal(s.messages.find(m=>m.content.template==='Hi').incomingOutcomeIds.length,0);
+});

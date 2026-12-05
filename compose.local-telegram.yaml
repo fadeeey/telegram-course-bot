@@ -1,0 +1,29 @@
+services:
+  telegram:
+    environment:
+      TELEGRAM_LOCAL_API: "1"
+    volumes:
+      - ./var/course-release-full:/app/course-media:ro
+  paykeeper-sandbox:
+    environment:
+      TELEGRAM_LOCAL_API: "1"
+    volumes:
+      - ./var/course-release-full:/app/course-media:ro
+  telegram-bot-api:
+    profiles: ["local-api"]
+    build:
+      context: .
+      dockerfile: Dockerfile.telegram-bot-api
+    init: true
+    environment:
+      TELEGRAM_API_ID: "${TELEGRAM_API_ID:?Нужен TELEGRAM_API_ID в .env}"
+      TELEGRAM_API_HASH: "${TELEGRAM_API_HASH:?Нужен TELEGRAM_API_HASH в .env}"
+    volumes:
+      - telegram_api_data:/data
+      - ./var/course-release-full:/app/course-media:ro
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  telegram_api_data:

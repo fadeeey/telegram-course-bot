@@ -1,0 +1,87 @@
+name: Checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install locked development dependencies
+        run: docker run --rm -v "$PWD:/work" -w /work node:24.22.3-bookworm-slim npm ci --ignore-scripts --no-audit --no-fund
+      - name: Node 24 tests and architecture
+        run: |
+          docker run --rm --network none -v "$PWD:/work" -w /work node:24.22.3-bookworm-slim sh -c 'node --test && node tools/architecture/cli.mjs check'
+  workflow-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: actionlint
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          "$(go env GOPATH)/bin/actionlint"
+      - uses: zizmorcore/zizmor-action@53290badfa369cb0bf7ad16342cb62c2fa47ac7b # v0.8.0
+        with:
+          advanced-security: false
+          online-audits: false
+  candidate:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, workflow-lint]
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build once and publish
+        id: image
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          repo="ghcr.io/$(printf '%s' "$REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build --platform linux/amd64 -f Dockerfile.runtime -t "$repo:$SOURCE_SHA" .
+          docker push "$repo:$SOURCE_SHA"
+          image=$(docker image inspect "$repo:$SOURCE_SHA" --format '{{index .RepoDigests 0}}')
+          case "$image" in "$repo"@sha256:*) ;; *) exit 1 ;; esac
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+      - name: Runtime image tests
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+        run: |
+          docker pull "$IMAGE"
+          docker run --rm --network none --read-only --tmpfs /tmp -v "$PWD/test:/app/test:ro" --entrypoint node "$IMAGE" --test test/runtime-contract.test.mjs test/runtime-poll.test.mjs test/runtime-learning.test.mjs
+      - name: Scan published image
+        uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
+        with:
+          image-ref: ${{ steps.image.outputs.image }}
+          exit-code: '1'
+          severity: HIGH,CRITICAL
+          ignore-unfixed: false
+      - name: Record candidate
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+          REPOSITORY: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.sha }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          node tools/ops/create-candidate.mjs > candidate.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: runtime-candidate
+          path: candidate.json
+          if-no-files-found: error

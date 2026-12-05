@@ -1,0 +1,336 @@
+import { learningLessons } from "./config.mjs";
+const courseTitle = "Психология в горных лыжах";
+const welcome = `Привет! Я Нина Соснина ⛷️ Много лет я занималась горными лыжами и выступала на соревнованиях. Мне знакома мысль «А если я ошибусь?», которая приходит в голову в стартовом домике.
+
+Я создала курс «Психология в горных лыжах» для спортсменов 12–18 лет и их родителей. Внутри шесть коротких видео и упражнения, которые можно попробовать на ближайшей тренировке. Будем разбираться, как справляться с волнением перед стартом, возвращать внимание к трассе и после помарки выбирать, что попробовать в следующем заезде.
+
+Если вы здесь как родитель, в курсе есть подсказки, как поддержать спортсмена до старта и после финиша без лишнего давления.
+
+Первый урок бесплатный. Начнём с того, что тебе сейчас нравится в лыжах, а в конце ты выберешь одну небольшую цель на ближайшую тренировку.
+
+Как тебя зовут? Напиши имя или отправь «пропустить» / /skip.`;
+import { buy, button, course, help, LearningError, menu, migrate, money, requireThat, rules, screen } from "./ui.mjs";
+import { normalizeName } from "./profile.mjs";
+
+const free = button("Смотреть бесплатный урок", "demo");
+const program = button("Программа", "about");
+const cancel = button("Отмена", "cancel", "danger");
+const backToOffer = button("Назад", "buy");
+const backToOptions = button("Назад", "payment-options");
+const uuid = /^[a-f0-9-]{36}$/;
+const errors = {
+  invalid_promo: "Промокод недействителен. Проверьте ввод или вернитесь к покупке.",
+  promo_exhausted: "Лимит этого промокода исчерпан.",
+  promo_rate_limit: "Слишком много попыток. Попробуйте позже.",
+  stale_offer: "Предложение изменилось. Откройте покупку заново.",
+  order_not_found: "Счёт не найден.",
+  order_inactive: "Счёт уже закрыт. Можно открыть новый.",
+  payment_conflict: "Этот платёж уже относится к другому заказу.",
+  athlete_already_joined: "Курс уже открыт по семейному приглашению.",
+  buyer_role_required: "Выберите, для кого покупаете курс.",
+  buyer_role_changed: "Роль для этого заказа изменилась. Проверьте её перед оплатой.",
+};
+const roleNames = { athlete: "Спортсмен", parent: "Родитель" };
+const rulesVersion = 1;
+const rulesText = `Как проходить курс 🎿
+
+В курсе шесть уроков. Каждый состоит из видео и практического задания.
+
+1. Посмотри видео и нажми «Я посмотрел».
+2. Выполни домашнее задание и нажми «Выполнил». После этого урок будет отмечен как завершённый.
+3. Следующий урок откроется через 7 дней после просмотра видео при условии, что домашнее задание выполнено.
+
+Бот покажет дату открытия следующего урока. Если к этому моменту ты ещё не выполнил задание, следующий урок станет доступен сразу после его выполнения.
+
+К пройденным видео и заданиям можно возвращаться в любое время.`;
+
+export function purchaseCompleteScreen(store, member, canEdit = true) {
+  return screen("Что дальше?\nРоль вашего аккаунта: " + roleNames[member.buyer_role] + ".",
+    [button(member.buyer_role === "athlete" ? "Начать курс" : "Начать на этом аккаунте", member.buyer_role === "athlete" ? "block:" + store.curriculum(member.id).lessons[0].id : "course", "primary")],
+    canEdit && [button("Указать расписание тренировок", "training")],
+    [button(member.buyer_role === "athlete" ? "Пригласить родителя" : "Пригласить спортсмена", "family:purchase")], [button("Подтверждения", "receipts"), menu]);
+}
+
+export function createLearningDialog(store, {
+  handlers = [], media = new Map(), botId = 0, onPurchase = () => {},
+  isFamilyGuest = () => false, marketingEnabled = false, externalPayments = false, access = () => undefined,
+} = {}) {
+  migrate(store, "dialog-1", `
+    CREATE TABLE learning_forms (
+      account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL, data TEXT NOT NULL, expires_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE learning_updates (
+      bot_id INTEGER NOT NULL, update_id INTEGER NOT NULL, processed_at INTEGER NOT NULL,
+      PRIMARY KEY(bot_id, update_id)
+    ) STRICT;
+  `);
+  migrate(store, "onboarding-1", `
+    CREATE TABLE learning_address (account_id INTEGER PRIMARY KEY REFERENCES accounts(id), address TEXT, completed INTEGER NOT NULL DEFAULT 0) STRICT;
+    INSERT INTO learning_address(account_id,completed) SELECT id,1 FROM accounts;
+    CREATE TABLE learning_rules_acceptance (account_id INTEGER NOT NULL REFERENCES accounts(id), enrollment_id TEXT NOT NULL REFERENCES enrollments(id), version INTEGER NOT NULL, accepted_at INTEGER NOT NULL, PRIMARY KEY(account_id,enrollment_id,version)) STRICT;
+    CREATE TABLE learning_rules_pending (account_id INTEGER PRIMARY KEY REFERENCES accounts(id), enrollment_id TEXT NOT NULL REFERENCES enrollments(id), action TEXT NOT NULL) STRICT;
+  `);
+
+  const inclusions = "Шесть видеоуроков с практикой. Бессрочный доступ для одного спортсмена. Можно подключить один Telegram-аккаунт ребёнка.";
+  function checkoutScreen(order, chooseRole = false) {
+    const role = order.buyer_role;
+    const selecting = !role || chooseRole;
+    return screen("«" + courseTitle + "» — " + money(order.amount) + "\n" +
+      (order.promo_id ? "Применён промокод АМД.\n" : "") +
+      inclusions + "\n" +
+      (selecting ? "\nДля кого вы покупаете курс?" : "\nРоль вашего аккаунта: " + roleNames[role] + "."),
+    selecting && [button("Я родитель, покупаю ребёнку", "buy-role:" + order.id + ":parent")],
+    selecting && [button("Я спортсмен, покупаю себе", "buy-role:" + order.id + ":athlete")],
+    !selecting && [button(externalPayments ? "Открыть счёт" : "Подтвердить оплату", (externalPayments ? "provider-" : "pay-") + role + ":" + order.id, "success")],
+    !selecting && [button("Изменить роль", "buy-role:" + order.id)],
+    [button("Ввести промокод", "promo-order:" + order.id)],
+    chooseRole && role && [button("Изменить вариант оплаты", "payment-options")],
+    [button("Отменить счёт", "void:" + order.id, "danger")], [button("Назад", chooseRole && role ? "order-view:" + order.id : "payment-options")], [help, menu]);
+  }
+
+  function offerScreen(id, account) {
+    const active = store.pendingOrder(id);
+    if (active) return checkoutScreen(active);
+    const offer = store.offer(id);
+    return screen("«" + courseTitle + "»\n\nБез промокода — " + money(offer.amount) + "\nС промокодом АМД — " + money(store.config.amdPrice) +
+      "\n\n" + inclusions + "\n\nКурс можно купить себе или ребёнку.",
+      [button("Оплатить", "payment-options", "primary")], [button("Пока не покупаю", "decline"), program],
+      marketingEnabled && account.audience !== "athlete" && [button("Напомнить о курсе", "marketing:ask")], [button("Назад", "start")], [help]);
+  }
+
+  function base({ id, action, input, form, begin, clear, account }) {
+    const [route, origin] = action.split(":");
+    if (["demo", "rules"].includes(route) && origin === "about") action = route;
+    const enrollment = store.one("SELECT * FROM enrollments WHERE buyer_id=? OR athlete_id=? OR parent_id=?", id, id, id);
+    const mayBuy = store.purchaseEligibility(id) === "available";
+    const purchaseDenied = "Этот аккаунт участвует в семейном доступе. Заказ открывается на аккаунте покупателя.";
+    const purchase = mayBuy && [buy];
+    if (action.startsWith("promo-order:")) {
+      requireThat(mayBuy, purchaseDenied);
+      const active=store.pendingOrder(id), orderId=action.slice("promo-order:".length);
+      requireThat(active?.id===orderId, "Счёт устарел. Откройте актуальный заказ.");
+      begin("promo",{orderId,back:"order-view:"+orderId});
+      return screen("Введите промокод АМД.\nЕсли код подойдёт, бот пересчитает сумму и обновит счёт.",[button("Назад","order-view:"+orderId)]);
+    }
+    switch (action) {
+      case "purchase-complete": {
+        const member=access(id);
+        requireThat(member?.buyer_id===id && member.role!=="locked", "Покупка недоступна на этом аккаунте.");
+        clear(); return purchaseCompleteScreen(store, member, ["shared", "athlete"].includes(member.role));
+      }
+      case "start":
+        clear();
+        return screen("«" + courseTitle + "»", purchase, [free], [program], [rules], [help]);
+      case "course":
+      case "about":
+        store.event("program_opened", id);
+        return screen("Программа «" + courseTitle + "»\n\n" +
+          (enrollment ? store.curriculum(enrollment.id).lessons : store.config.lessons).map((lesson) => lesson.title + " · " + lesson.topic + "\n" + (lesson.description || lesson.summary)).join("\n\n"),
+        purchase, [button("Смотреть бесплатный урок", "demo:about")], [button("Правила курса", "rules:about")], [button("Назад", "start")]);
+      case "rules":
+      case "rules-settings":
+        return screen(rulesText,
+          action === "rules-settings" && [button("Назад", "settings")], action !== "rules-settings" && [button("Назад", origin === "about" ? "about" : "start")]);
+      case "demo": {
+        const lesson = learningLessons[0];
+        store.event("free_video_opened", id);
+        const rows = [[button("Я посмотрел", "demo_done")], [button("Назад", origin === "about" ? "about" : "start")]];
+        if (!media.has(lesson.clip)) return screen("Бесплатное видео временно недоступно.", ...rows);
+        return { ...screen("Бесплатный урок · " + lesson.title + " · " + lesson.topic + "\n\n" + lesson.summary, ...rows), clip: lesson.clip };
+      }
+      case "demo_done":
+        store.event("free_video_confirmed", id);
+        return screen("Попробуй выбрать одну задачу на ближайшую тренировку. Например, перед заездом вспомнить один ориентир от тренера. В следующем блоке поговорим о волнении перед стартом.",
+          purchase, [program], [button("Назад", "demo")], [help, menu]);
+      case "buy":
+        if (enrollment) return screen("Курс уже открыт для этого аккаунта.", [menu]);
+        if (!mayBuy) return screen(purchaseDenied, [menu]);
+        clear();
+        store.event("offer_opened", id);
+        return offerScreen(id, account);
+      case "buyer":
+        requireThat(mayBuy, purchaseDenied);
+        clear();
+        store.run("UPDATE accounts SET audience='adult' WHERE id=?", id);
+        store.event("offer_opened", id);
+        return offerScreen(id, store.account(id));
+      case "athlete":
+        if (!enrollment) store.run("UPDATE accounts SET audience='athlete',marketing=0 WHERE id=?", id);
+        return screen("Можно начать с бесплатного урока или купить курс себе.", [free],
+          purchase, [menu, help]);
+      case "payment-options":
+        requireThat(mayBuy, purchaseDenied);
+        clear();
+        return screen("У вас есть промокод АМД?", [button("Ввести промокод", "promo"), button("Нет промокода", "checkout")], [backToOffer]);
+      case "promo":
+        requireThat(mayBuy, purchaseDenied);
+        {
+          const active = store.pendingOrder(id);
+          begin("promo", { orderId: active?.id });
+          return screen("Введите промокод АМД." + (active ? "\nЕсли код подойдёт, бот пересчитает сумму и обновит счёт." : ""),
+            [backToOptions]);
+        }
+      case "input":
+        if (form?.kind !== "promo") return;
+        requireThat(mayBuy, purchaseDenied);
+        if (!input || input.length > 100) return screen("Введите промокод длиной до 100 символов.", [form.back ? button("Назад",form.back) : backToOptions]);
+        {
+          try {
+            const order = store.checkout(id, { code: input, replace: form.orderId });
+            clear();
+            return checkoutScreen(order);
+          } catch (error) {
+            if (!Object.hasOwn(errors, error.code)) throw error;
+            const retry = ["invalid_promo", "promo_exhausted"].includes(error.code);
+            return screen(errors[error.code] + (retry ? "\nМожно отправить другой код." : ""), [form.back ? button("Назад",form.back) : backToOptions, help]);
+          }
+        }
+      case "checkout": {
+        requireThat(mayBuy, purchaseDenied);
+        const active = store.pendingOrder(id);
+        clear();
+        return checkoutScreen(store.checkout(id, { snapshot: store.offer(id).snapshot, replace: active?.promo_id ? active.id : undefined }));
+      }
+      case "cancel":
+        clear();
+        return screen("Действие отменено.", [menu, help]);
+      case "my-order": {
+        store.expire();
+        const order = store.one("SELECT * FROM orders WHERE buyer_id=? AND buyer_role='parent' ORDER BY created_at DESC,rowid DESC LIMIT 1", id);
+        if (!order) return screen("Заказ не найден.", [button("Настройки", "settings"), menu]);
+        if (order.status === 'pending') return checkoutScreen(order);
+        const status = {paid:'Оплачен', cancelled:'Отменён', expired:'Срок счёта истёк', refunded:'Возврат подтверждён'}[order.status] ?? 'Уточняется';
+        return screen("Мой заказ\n\n«" + courseTitle + "»\nСумма: " + money(order.amount) + "\nСтатус: " + status + ".",
+          [button("Настройки", "settings"), menu]);
+      }
+      case "receipts": {
+        const receipts = store.all("SELECT kind,created_at FROM learning_receipts WHERE account_id=? ORDER BY created_at DESC", id);
+        return screen(receipts.length ? "Подтверждения\n\n" + receipts.map(r => r.kind === "payment" ? "Оплата была подтверждена." : "Семейная привязка была подтверждена. Актуальный доступ — в разделе курса.").join("\n") : "Подтверждений пока нет.", [menu]);
+      }
+      case "id":
+        return screen("ID вашего аккаунта: " + id, [menu]);
+      case "help":
+        return screen("Начать можно с бесплатного урока. В «Правилах курса» описаны задания и доступ к блокам.", [rules, menu]);
+    }
+    const [operation, orderId, role] = action.split(":");
+    if (!["order-view", "buy-role", "pay", "pay-adult", "pay-parent", "pay-athlete", "provider-parent", "provider-athlete", "void"].includes(operation) || !uuid.test(orderId ?? "")) return;
+    if (operation === "order-view") {
+      if (form?.kind === "promo" && form.orderId === orderId) clear();
+      const active = store.pendingOrder(id);
+      return active?.id === orderId ? checkoutScreen(active) : screen(errors.order_inactive, [backToOffer]);
+    }
+    if (operation === "buy-role") {
+      requireThat(mayBuy, purchaseDenied);
+      const active = store.pendingOrder(id);
+      if (active?.id !== orderId) return screen(errors.order_inactive, [backToOffer], [menu]);
+      return role ? checkoutScreen(store.selectBuyerRole(id, orderId, role)) : checkoutScreen(active, true);
+    }
+    if (operation === "void") {
+      requireThat(mayBuy, "Этот счёт доступен только покупателю.");
+      store.checkout(id, { cancel: orderId });
+      clear();
+      return offerScreen(id, account);
+    }
+    requireThat(mayBuy || enrollment?.buyer_id === id, "Этот счёт доступен только покупателю.");
+    if (externalPayments && operation.startsWith("provider-")) {
+      const active = store.pendingOrder(id);
+      const expectedRole = operation.slice(9);
+      if (enrollment?.order_id === orderId && enrollment.buyer_id === id && enrollment.buyer_role === expectedRole &&
+          store.one("SELECT 1 FROM orders WHERE id=? AND status='paid'", orderId)) {
+        return purchaseCompleteScreen(store, enrollment, ["shared", "athlete"].includes(access(id)?.role));
+      }
+      if (active?.id !== orderId || active.buyer_role !== expectedRole) return screen(errors.order_inactive, [backToOffer], [menu]);
+      return { paymentRequest: { owner: id, orderId, role: expectedRole } };
+    }
+    if (externalPayments) return screen("Для оплаты откройте счёт заново.", [backToOffer], [menu]);
+    if (operation === "pay" || operation === "pay-adult") {
+      if (enrollment) return screen("Покупка завершена.", [menu]);
+      const active = store.pendingOrder(id);
+      return active?.id === orderId ? checkoutScreen(active, true) : screen(errors.order_inactive, [backToOffer], [menu]);
+    }
+    const member = store.pay(id, orderId, { expectedRole: operation.slice(4) });
+    onPurchase(id, member);
+    clear();
+    return purchaseCompleteScreen(store, member);
+  }
+
+  return function flow(id, action, input, context = {}) {
+    return store.tx(() => {
+      if (store.account(id)?.deleted_at != null) {
+        if (action.startsWith("telegram:")) return;
+        return screen("Личные данные этого аккаунта удалены. Для связи с организацией воспользуйтесь контактом на сайте.");
+      }
+      const isUpdate = Number.isSafeInteger(context.updateId);
+      const user = context.user || {};
+      const source = action === "start" && /^src_[a-z0-9_-]{1,48}$/i.test(input ?? "") ? input.slice(4) : undefined;
+      if (!action.startsWith("telegram:")) store.observe({ id, name: user.first_name ?
+        [user.first_name, user.last_name].filter(Boolean).join(" ") : undefined, username: user.username }, source);
+      if (isUpdate && !store.run("INSERT OR IGNORE INTO learning_updates VALUES (?,?,?)", botId, context.updateId, store.now()).changes) {
+        return screen("Действие уже обработано. Откройте актуальный экран.", [menu]);
+      }
+      const current = store.one("SELECT kind,data FROM learning_forms WHERE account_id=? AND expires_at>?", id, store.now());
+      const clear = () => store.run("DELETE FROM learning_forms WHERE account_id=?", id);
+      const begin = (kind, data = {}) => store.run(`INSERT INTO learning_forms VALUES (?,?,?,?)
+        ON CONFLICT(account_id) DO UPDATE SET kind=excluded.kind,data=excluded.data,expires_at=excluded.expires_at`,
+      id, kind, JSON.stringify(data), store.now() + 20 * 60_000);
+      const args = { id, action, input, context, account: store.account(id), begin, clear,
+        form: current && { kind: current.kind, ...JSON.parse(current.data) } };
+      try {
+        const address = store.one("SELECT * FROM learning_address WHERE account_id=?", id);
+        if (action === "start" && (!input || source) && !address) {
+          store.run("INSERT INTO learning_address(account_id,completed) VALUES(?,0)", id);
+          begin("onboarding-name");
+          return { text: welcome, persistent: true };
+        }
+        if (action === "account-name") {
+          begin("account-name");
+          return screen("Как обращаться к вам?", [button("Назад", "settings")], [menu]);
+        }
+        if (action === "onboarding-skip" || (action === "input" && (["onboarding-name", "account-name"].includes(args.form?.kind) || address?.completed === 0))) {
+          requireThat(["onboarding-name", "account-name"].includes(args.form?.kind) || address?.completed === 0, "Этот экран устарел. Откройте настройки заново.");
+          let value = address?.address ?? null;
+          if (action === "input" && !/^(?:пропустить|\/skip)$/i.test(input)) {
+            value = normalizeName(input);
+            requireThat(value, "Введите имя до 50 символов: буквы, пробелы, дефис, апостроф или точку.");
+          }
+          store.run("INSERT INTO learning_address VALUES(?,?,1) ON CONFLICT(account_id) DO UPDATE SET address=excluded.address,completed=1", id, value);
+          clear();
+          if (args.form?.kind === "account-name") return screen("Обращение сохранено.", [menu]);
+          const home = base({ ...args, action: "start" });
+          if (value) home.text = "Приятно познакомиться, " + value + "!\n\n" + home.text;
+          return home;
+        }
+        if (args.form?.kind === "onboarding-name" && action !== "input" && action !== "start") {
+          store.run("UPDATE learning_address SET completed=1 WHERE account_id=?", id);
+          clear();
+        }
+        let member = access(id);
+        if (action === "rules-accept") {
+          const pending = store.one("SELECT * FROM learning_rules_pending WHERE account_id=?", id);
+          store.run("DELETE FROM learning_rules_pending WHERE account_id=?", id);
+          requireThat(pending && member && ["shared", "athlete"].includes(member.role) && member.id === pending.enrollment_id, "Доступ изменился. Откройте курс заново.");
+          store.run("INSERT OR IGNORE INTO learning_rules_acceptance VALUES(?,?,?,?)", id, member.id, rulesVersion, store.now());
+          args.action = pending.action;
+        }
+        if (/^(?:video|watch|homework|hw|finish|notes):/.test(args.action) && member && ["shared", "athlete"].includes(member.role) &&
+          !store.one("SELECT 1 FROM learning_rules_acceptance WHERE account_id=? AND enrollment_id=? AND version=?", id, member.id, rulesVersion)) {
+          store.run("INSERT INTO learning_rules_pending VALUES(?,?,?) ON CONFLICT(account_id) DO UPDATE SET enrollment_id=excluded.enrollment_id,action=excluded.action", id, member.id, args.action);
+          return screen(rulesText, [button("Понятно, продолжить", "rules-accept", "primary")], [menu]);
+        }
+        for (const handler of handlers) {
+          const result = handler(args);
+          if (result) return result;
+        }
+        if (action.startsWith("telegram:")) return;
+        return base(args) ?? (action === "input" ? screen("Выберите действие в меню.", [menu, help]) : undefined);
+      } catch (error) {
+        if (!(error instanceof LearningError) && !Object.hasOwn(errors, error.code)) throw error;
+        if (["order_inactive", "buyer_role_required", "buyer_role_changed"].includes(error.code)) {
+          return screen(errors[error.code], [backToOffer], [menu, help]);
+        }
+        return screen(errors[error.code] ?? error.message, [menu, help], current && [cancel]);
+      }
+    });
+  };
+}

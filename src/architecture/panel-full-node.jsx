@@ -1,0 +1,5 @@
+import React from 'react';
+import {Handle,Position} from '@xyflow/react';
+import {positionRows,displayTemplate} from './panel-view.mjs';
+import {overviewMeasure} from './panel-layout.mjs';
+export function FullMessageNode({id,data}){const m=data.message,measure=overviewMeasure(m);return <div className={'full-message '+(data.selected?'selected':'')} style={{width:measure.width,height:measure.height}} onClick={()=>data.select({type:'message',id})}><Handle type="target" id="in" position={Position.Left}/><div className="full-message-text">{displayTemplate(m.content)}</div><div className="full-keyboard">{positionRows(m.keyboard).map(row=><div className="full-row" key={row.row}>{row.columns.map(col=><div className="full-cell" key={col.column}>{col.buttons.map(button=><button className={'full-button nodrag '+(data.button===button.id?'selected':'')} data-port={button.id} key={button.id} type="button" onClick={event=>{event.stopPropagation();data.select({type:'button',id:button.id,messageId:id});}}><span>{displayTemplate(button.label)}</span><Handle type="source" id={button.id} position={Position.Right}/></button>)}</div>)}</div>)}</div></div>}

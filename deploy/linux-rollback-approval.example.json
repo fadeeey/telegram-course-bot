@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "action": "rollback",
+  "environment": "production",
+  "fromImage": "ghcr.io/owner/repository@sha256:REPLACE_WITH_CURRENT_DIGEST",
+  "toImage": "ghcr.io/owner/repository@sha256:REPLACE_WITH_PREVIOUS_DIGEST",
+  "stateDir": "/srv/telegram-production/state",
+  "contentDir": "/srv/telegram-production/content",
+  "compatible": true
+}

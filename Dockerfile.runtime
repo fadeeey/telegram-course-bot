@@ -1,0 +1,8 @@
+FROM node:24.22.3-bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends util-linux && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY --chown=node:node src/ src/
+COPY --chown=node:node assets/ assets/
+USER node
+ENV NODE_ENV=production
+ENTRYPOINT ["flock", "-n", "-F", "/var/lib/telegram-bot/.runtime.lock", "node", "src/telegram.mjs"]

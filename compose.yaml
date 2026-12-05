@@ -1,0 +1,110 @@
+services:
+  app:
+    build: .
+    init: true
+    environment:
+      APP_MODE: demo
+      COURSE_ORDER: "${COURSE_ORDER:-all}"
+      IDENTITY_SHARED_KEY: "${LOCAL_WEB_IDENTITY_KEY:-}"
+      IDENTITY_MAIL_URL: http://mailpit:8025/api/v1/send
+    ports:
+      - "127.0.0.1:${COURSE_PORT:-8080}:8080"
+    volumes:
+      - course_data:/app/var
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r => { if (!r.ok) process.exitCode = 1 }).catch(() => { process.exitCode = 1 })"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+  telegram:
+    profiles: ["telegram"]
+    build: .
+    init: true
+    command: ["node", "src/telegram.mjs"]
+    environment:
+      TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
+      TELEGRAM_BOT_USERNAME: "${TELEGRAM_BOT_USERNAME:-}"
+      TELEGRAM_STATE_FILE: /app/var/telegram-offset.json
+      TELEGRAM_COURSE_MODE: "${TELEGRAM_COURSE_MODE:-off}"
+      TELEGRAM_AUTHOR_USERNAME: "${TELEGRAM_AUTHOR_USERNAME:-}"
+      COURSE_ORDER: "${COURSE_ORDER:-all}"
+      COURSE_INTERNAL_URL: http://paykeeper-sandbox:8090
+      COURSE_INTERNAL_KEY: "${COURSE_INTERNAL_KEY:-}"
+      COURSE_MEDIA_DIR: /app/course-media
+      COURSE_USE_FIXTURES: "${COURSE_USE_FIXTURES:-0}"
+      LEARNING_SECRET: "${LEARNING_SECRET:-}"
+      LEARNING_ADMIN_IDS: "${LEARNING_ADMIN_IDS:-}"
+      LEARNING_REMINDERS: "${LEARNING_REMINDERS:-0}"
+      LEARNING_PAYMENT_MODE: "${LEARNING_PAYMENT_MODE:-}"
+      PAYKEEPER_DEMO_PREVIEW_TELEGRAM_ID: "${PAYKEEPER_DEMO_PREVIEW_TELEGRAM_ID:-}"
+      PAYKEEPER_DEMO_PREVIEW_METHOD: "${PAYKEEPER_DEMO_PREVIEW_METHOD:-}"
+      PAYKEEPER_SANDBOX_CONFIRMED: "${PAYKEEPER_SANDBOX_CONFIRMED:-}"
+      PAYKEEPER_SANDBOX_PSTYPE: "${PAYKEEPER_SANDBOX_PSTYPE:-}"
+      PAYKEEPER_TERMINAL_MODE: "${PAYKEEPER_TERMINAL_MODE:-}"
+      PAYKEEPER_TERMINAL_URL: "${PAYKEEPER_TERMINAL_URL:-}"
+      PAYKEEPER_API_LOGIN: "${PAYKEEPER_API_LOGIN:-}"
+      PAYKEEPER_API_PASSWORD: "${PAYKEEPER_API_PASSWORD:-}"
+      PAYKEEPER_POST_SECRET: "${PAYKEEPER_POST_SECRET:-}"
+      PAYKEEPER_TEST_AMOUNT_KOPECKS: "${PAYKEEPER_TEST_AMOUNT_KOPECKS:-299900}"
+      PAYKEEPER_TIMEZONE: "${PAYKEEPER_TIMEZONE:-Europe/Moscow}"
+      PAYKEEPER_PORT: "${PAYKEEPER_PORT:-8090}"
+    volumes:
+      - telegram_state:/app/var
+      - "${COURSE_RELEASE_DIR:-./var/course-release}:/app/course-media:ro"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+  paykeeper-sandbox:
+    profiles: ["paykeeper"]
+    build: .
+    init: true
+    command: ["node", "src/sandbox-server.mjs"]
+    environment:
+      PAYKEEPER_TERMINAL_MODE: "${PAYKEEPER_TERMINAL_MODE:-}"
+      PAYKEEPER_TERMINAL_URL: "${PAYKEEPER_TERMINAL_URL:-}"
+      PAYKEEPER_API_LOGIN: "${PAYKEEPER_API_LOGIN:-}"
+      PAYKEEPER_API_PASSWORD: "${PAYKEEPER_API_PASSWORD:-}"
+      PAYKEEPER_POST_SECRET: "${PAYKEEPER_POST_SECRET:-}"
+      PAYKEEPER_TEST_AMOUNT_KOPECKS: "${PAYKEEPER_TEST_AMOUNT_KOPECKS:-299900}"
+      PAYKEEPER_TIMEZONE: "${PAYKEEPER_TIMEZONE:-Europe/Moscow}"
+      PAYKEEPER_HOST: 0.0.0.0
+      PAYKEEPER_PORT: 8090
+      PAYKEEPER_DB: /app/var/paykeeper-sandbox.sqlite
+      COURSE_INTERNAL_KEY: "${COURSE_INTERNAL_KEY:-}"
+      COURSE_MEDIA_DIR: /app/course-media
+      COURSE_USE_FIXTURES: "${COURSE_USE_FIXTURES:-0}"
+      COURSE_ORDER: "${COURSE_ORDER:-all}"
+      TELEGRAM_BOT_USERNAME: "${TELEGRAM_BOT_USERNAME:-}"
+      TELEGRAM_AUTHOR_USERNAME: "${TELEGRAM_AUTHOR_USERNAME:-}"
+    ports:
+      - "127.0.0.1:${PAYKEEPER_PORT:-8090}:8090"
+    volumes:
+      - paykeeper_data:/app/var
+      - "${COURSE_RELEASE_DIR:-./var/course-release}:/app/course-media:ro"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8090/healthz').then(r => { if (!r.ok) process.exitCode = 1 }).catch(() => { process.exitCode = 1 })"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+  mailpit:
+    profiles: ["web-prototype"]
+    image: axllent/mailpit:v1.34.0
+    environment:
+      MP_MAX_MESSAGES: "50"
+      MP_ALLOWED_HOSTS: mailpit
+    ports:
+      - "127.0.0.1:8025:8025"
+volumes:
+  course_data:
+  telegram_state:
+  paykeeper_data:

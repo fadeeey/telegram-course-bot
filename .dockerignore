@@ -1,0 +1,8 @@
+*
+!src/
+!src/**
+!assets/
+!assets/demo.mp4
+!assets/paid.mp4
+!Dockerfile
+!Dockerfile.telegram-bot-api

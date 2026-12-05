@@ -1,0 +1,41 @@
+import { createHash } from 'node:crypto';
+import { lstat, readFile, realpath, readdir } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
+
+export async function preflight({ image, registry, contractFile, contentDir, environment }) {
+  if (!['staging', 'production'].includes(environment)) throw Error('invalid environment');
+  if (!/^ghcr\.io\/[a-z0-9._/-]+$/.test(registry) || !new RegExp(`^${registry.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@sha256:[a-f0-9]{64}$`).test(image)) throw Error('image is not an allowed immutable digest');
+  const contract = JSON.parse(await readFile(contractFile, 'utf8'));
+  if (contract.version !== 1 || contract.environment !== environment || contract.stateDir !== '/var/lib/telegram-bot' || contract.contentRoot !== '/app/course-media' || !Array.isArray(contract.content) || !contract.content.length) throw Error('contract mismatch');
+  if (!contract.bot || !Number.isSafeInteger(contract.bot.id) || contract.bot.id <= 0 || !/^[A-Za-z0-9_]{5,32}$/.test(contract.bot.username || '')) throw Error('invalid bot identity');
+  if (!['learning'].includes(contract.courseMode) || contract.paymentMode !== 'sandbox') throw Error('unapproved mode');
+  const root = await realpath(contentDir), seen = new Set();
+  for (const entry of contract.content) {
+    if (!entry || typeof entry.path !== 'string' || isAbsolute(entry.path) || !/^[a-f0-9]{64}$/.test(entry.sha256) || seen.has(entry.path)) throw Error('invalid content entry');
+    seen.add(entry.path);
+    const path = resolve(root, entry.path), rel = relative(root, path);
+    if (!rel || rel === '..' || rel.startsWith(`..${sep}`)) throw Error('content path escapes root');
+    let cursor = root;
+    for (const part of rel.split(sep)) { cursor = resolve(cursor, part); if ((await lstat(cursor)).isSymbolicLink()) throw Error('content symlink prohibited'); }
+    if (!(await lstat(path)).isFile()) throw Error('content is not a file');
+    const h = createHash('sha256');
+    for await (const chunk of createReadStream(path)) h.update(chunk);
+    const hash = h.digest('hex');
+    if (hash !== entry.sha256) throw Error('content hash mismatch');
+  }
+  async function checkAll(dir, prefix = '') {
+    for (const e of await readdir(dir, { withFileTypes: true })) {
+      const name = prefix + e.name;
+      if (e.isDirectory()) await checkAll(resolve(dir, e.name), name + '/');
+      else if (!e.isFile() || !seen.has(name)) throw Error('unlisted or unsupported content');
+    }
+  }
+  await checkAll(root);
+  return { environment, digest: image.split('@')[1], contentCount: seen.size };
+}
+if (process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname)) {
+  const [image, registry, contractFile, contentDir, environment] = process.argv.slice(2);
+  try { console.log(JSON.stringify(await preflight({ image, registry, contractFile, contentDir, environment }))); }
+  catch (error) { console.error(`preflight failed: ${error.message}`); process.exitCode = 1; }
+}

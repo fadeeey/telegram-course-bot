@@ -1,0 +1,23 @@
+{
+  "name": "ski-course-bot",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test",
+    "architecture:check": "node tools/architecture/cli.mjs check",
+    "architecture:export": "node tools/architecture/cli.mjs export",
+    "architecture:panel": "node src/architecture/panel-server.mjs"
+  },
+  "devDependencies": {
+    "@xyflow/react": "^13.0.3",
+    "acorn": "^8.19.0",
+    "elkjs": "^0.12.2",
+    "esbuild": "^0.28.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  }
+}

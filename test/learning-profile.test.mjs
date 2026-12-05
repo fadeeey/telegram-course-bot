@@ -1,0 +1,54 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { openLearningStore } from "../src/learning/store.mjs";
+import { createFamily } from "../src/learning/family.mjs";
+import { createProfiles, normalizeName } from "../src/learning/profile.mjs";
+import { createLearningDialog } from "../src/learning/dialog.mjs";
+import { instant, local, parseTime } from "../src/learning/time.mjs";
+
+test("профиль и несколько тренировок одного участника сохраняются при привязке", (t) => {
+  const store = openLearningStore(":memory:", { secret: "fixture" });
+  t.after(() => store.close());
+  const family = createFamily(store, { username: "MyCourseRoomBot" });
+  const profiles = createProfiles(store, family.access);
+  const flow = createLearningDialog(store, { handlers: [family.handle, profiles.handle] });
+  store.observe({ id: 2 });
+  store.observe({ id: 7 });
+  const enrollment = store.pay(2, store.checkout(2, { buyerRole: "parent" }).id);
+  assert.equal(normalizeName("  Жан-Люк "), "Жан-Люк");
+  assert.equal(normalizeName("А."), "А.");
+  assert.equal(normalizeName("что@не.имя"), undefined);
+  assert.equal(normalizeName("пизда"), undefined);
+  flow(2, "profile:name");
+  assert.match(flow(2, "input", "Саша").text, /Имя спортсмена: Саша/);
+  profiles.saveField(2, "preferred", "Саня");
+  profiles.saveField(2, "zone", "Asia/Yekaterinburg");
+  flow(2, "train:add");
+  flow(2, "train:day:1");
+  flow(2, "input", "22:30");
+  assert.match(flow(2, "input", "00:15").text, /\(\+1 день\)/);
+  flow(2, "train:save");
+  profiles.saveSlot(2, { weekday: 1, start: 9 * 60, end: null });
+  const before = profiles.slots(enrollment.id);
+  assert.equal(before.length, 2);
+  assert.equal(before[1].end_min, 1455);
+  const invite = family.createInvite(2);
+  const request = family.request(7, invite.token);
+  const verified = family.verify(2, invite.id, request.code);
+  family.confirm(2, verified.id ?? request.id, verified.version);
+  assert.throws(() => profiles.saveField(2, "name", "Родитель"), /доступны на аккаунте/);
+  assert.match(flow(7, "profile").text, /Имя спортсмена: Саня/);
+  assert.deepEqual(profiles.slots(enrollment.id), before);
+  profiles.removeSlot(7, before[0].id);
+  assert.equal(profiles.slots(enrollment.id).length, 1);
+  assert.throws(() => store.checkout(7), /athlete_already_joined/);
+});
+
+test("часовой пояс выбирает один момент при повторе часов и ближайший допустимый при пропуске", () => {
+  assert.equal(parseTime("24:00"), undefined);
+  assert.equal(instant("2026-11-01", 90, "America/New_York"), Date.parse("2026-11-01T05:30:00Z"));
+  const spring = instant("2026-03-08", 150, "America/New_York");
+  assert.equal(spring, Date.parse("2026-03-08T07:00:00Z"));
+  assert.equal(local(spring, "America/New_York").clock, 180);
+  assert.equal(instant("2026-11-01", 90, "Asia/Tokyo"), Date.parse("2026-10-31T16:30:00Z"));
+});

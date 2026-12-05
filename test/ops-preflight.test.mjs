@@ -1,0 +1,28 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { preflight } from '../tools/ops/preflight.mjs';
+
+test('preflight accepts only the approved digest, contract and intact content', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ops-'));
+  try {
+    const contentDir = join(dir, 'content'); await mkdir(contentDir);
+    await writeFile(join(contentDir, 'lesson.pdf'), 'synthetic');
+    const contract = { version: 1, environment: 'staging', bot: { id: 1, username: 'test_bot' }, courseMode: 'learning', paymentMode: 'sandbox', stateDir: '/var/lib/telegram-bot', contentRoot: '/app/course-media', content: [{ path: 'lesson.pdf', sha256: createHash('sha256').update('synthetic').digest('hex') }] };
+    const contractFile = join(dir, 'contract.json');
+    const save = () => writeFile(contractFile, JSON.stringify(contract)); await save();
+    const args = { image: `ghcr.io/example/bot@sha256:${'a'.repeat(64)}`, registry: 'ghcr.io/example/bot', contractFile, contentDir, environment: 'staging' };
+    assert.equal((await preflight(args)).contentCount, 1);
+    await assert.rejects(preflight({ ...args, image: 'ghcr.io/example/bot:latest' }));
+    await assert.rejects(preflight({ ...args, registry: 'ghcr.io/example/other' }));
+    await assert.rejects(preflight({ ...args, environment: 'production' }));
+    contract.paymentMode = 'public-demo'; await save(); await assert.rejects(preflight(args));
+    contract.paymentMode = 'sandbox'; contract.content[0].path = '../outside'; await save(); await assert.rejects(preflight(args));
+    await symlink(join(contentDir, 'lesson.pdf'), join(contentDir, 'link.pdf'));
+    contract.content[0].path = 'link.pdf'; await save(); await assert.rejects(preflight(args));
+    contract.content[0].path = 'lesson.pdf'; await save(); await writeFile(join(contentDir, 'lesson.pdf'), 'altered'); await assert.rejects(preflight(args));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
