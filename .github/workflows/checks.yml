@@ -42,34 +42,57 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build once and publish
-        id: image
+      - name: Build runtime image once
+        id: build
         env:
-          TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPOSITORY: ${{ github.repository }}
           SOURCE_SHA: ${{ github.sha }}
+          SERVER_URL: ${{ github.server_url }}
         run: |
           set -eu
           repo="ghcr.io/$(printf '%s' "$REPOSITORY" | tr '[:upper:]' '[:lower:]')"
-          printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker build --platform linux/amd64 -f Dockerfile.runtime -t "$repo:$SOURCE_SHA" .
-          docker push "$repo:$SOURCE_SHA"
-          image=$(docker image inspect "$repo:$SOURCE_SHA" --format '{{index .RepoDigests 0}}')
-          case "$image" in "$repo"@sha256:*) ;; *) exit 1 ;; esac
-          echo "image=$image" >> "$GITHUB_OUTPUT"
-      - name: Runtime image tests
+          tag="$repo:$SOURCE_SHA"
+          docker build --platform linux/amd64 -f Dockerfile.runtime \
+            --label "org.opencontainers.image.source=$SERVER_URL/$REPOSITORY" \
+            --label "org.opencontainers.image.revision=$SOURCE_SHA" -t "$tag" .
+          image_id=$(docker image inspect "$tag" --format '{{.Id}}')
+          [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo 'Invalid built image ID' >&2; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "image_id=$image_id" >> "$GITHUB_OUTPUT"
+      - name: Test local runtime image
         env:
-          IMAGE: ${{ steps.image.outputs.image }}
+          IMAGE_ID: ${{ steps.build.outputs.image_id }}
         run: |
-          docker pull "$IMAGE"
-          docker run --rm --network none --read-only --tmpfs /tmp -v "$PWD/test:/app/test:ro" --entrypoint node "$IMAGE" --test test/runtime-contract.test.mjs test/runtime-poll.test.mjs test/runtime-learning.test.mjs
-      - name: Scan published image
+          docker run --rm --network none --read-only --tmpfs /tmp -v "$PWD/test:/app/test:ro" --entrypoint node "$IMAGE_ID" --test test/runtime-contract.test.mjs test/runtime-poll.test.mjs test/runtime-learning.test.mjs
+      - name: Scan local runtime image
         uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
+        env:
+          TRIVY_IMAGE_SRC: docker
         with:
-          image-ref: ${{ steps.image.outputs.image }}
+          image-ref: ${{ steps.build.outputs.image_id }}
           exit-code: '1'
           severity: HIGH,CRITICAL
           ignore-unfixed: false
+      - name: Publish checked image and verify digest
+        id: image
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_TAG: ${{ steps.build.outputs.tag }}
+          IMAGE_ID: ${{ steps.build.outputs.image_id }}
+          REPOSITORY: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          repo="ghcr.io/$(printf '%s' "$REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          test "$(docker image inspect "$IMAGE_TAG" --format '{{.Id}}')" = "$IMAGE_ID" || { echo 'Image tag changed after test or scan' >&2; exit 1; }
+          printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE_TAG" | tee "$RUNNER_TEMP/push-output.txt"
+          mapfile -t digests < <(awk -v tag="$SOURCE_SHA" '$1 == tag ":" && $2 == "digest:" && $4 == "size:" {print $3}' "$RUNNER_TEMP/push-output.txt")
+          [[ ${#digests[@]} -eq 1 && "${digests[0]}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo 'Missing or ambiguous pushed digest' >&2; exit 1; }
+          image="$repo@${digests[0]}"
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect "$image" --format '{{.Id}}')" = "$IMAGE_ID" || { echo 'Published image differs from tested image' >&2; exit 1; }
+          echo "image=$image" >> "$GITHUB_OUTPUT"
       - name: Record candidate
         env:
           IMAGE: ${{ steps.image.outputs.image }}
