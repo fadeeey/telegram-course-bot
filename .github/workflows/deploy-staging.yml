@@ -1,6 +1,6 @@
 name: Deploy staging
 on:
-  workflow_run:
+  workflow_run: # zizmor: ignore[dangerous-triggers] Trusted completed main Checks only; no checkout/artifacts/cache; staging-only forced command independently verifies run.
     workflows: [Checks]
     types: [completed]
     branches: [main]
@@ -19,9 +19,14 @@ jobs:
     if: >-
       vars.STAGING_DEPLOY_ENABLED == 'true' &&
       ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      (github.event.workflow_run.conclusion == 'success' &&
+      (github.event_name == 'workflow_run' &&
+       github.event.repository.full_name == github.repository &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.path == '.github/workflows/checks.yml' &&
        github.event.workflow_run.event == 'push' &&
-       github.event.workflow_run.head_branch == 'main'))
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.status == 'completed' &&
+       github.event.workflow_run.conclusion == 'success'))
     runs-on: ubuntu-latest
     steps:
       - name: Dispatch approved candidate to staging
