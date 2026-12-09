@@ -29,3 +29,36 @@ test('synthetic host adapter validates evidence, snapshots state and commits sta
     assert.deepEqual(calls,['pullAndCheckSpace','stopAllAndConfirm','encryptedOffsiteAndVerify','checkSchemaWithoutWrite','startAndSmoke','recordStagingEvidence']);
   } finally { await rm(dir,{recursive:true,force:true}); }
 });
+
+test('host adapter uses injected volume operations before offsite verification', async () => {
+  const calls = [];
+  const config = { imageRepository: 'ghcr.io/a/b', contractFile: '/contract', contentDir: '/content', stateDir: '/state' };
+  const port = {
+    pullAndCheckSpace: async () => { calls.push('pull'); return true; },
+    allocateSnapshot: async () => '/snapshot',
+    encryptedOffsiteAndVerify: async () => { calls.push('offsite'); return true; }
+  };
+  const adapter = createHostAdapter({ config, port,
+    preflightImpl: async x => { assert.equal(x.environment, 'staging'); calls.push('preflight'); return { paymentMode: 'sandbox' }; },
+    snapshotImpl: async x => { assert.deepEqual(x, { source: '/state', destination: '/snapshot' }); calls.push('snapshot'); },
+    verifySnapshotImpl: async path => { assert.equal(path, '/snapshot'); calls.push('verify'); }
+  });
+  await adapter.preflight({ image: 'image' }, 'staging');
+  assert.equal(await adapter.backupAndVerify({}), true);
+  assert.deepEqual(calls, ['preflight', 'pull', 'snapshot', 'verify', 'offsite']);
+});
+
+test('preflight passes only a verified payment mode to staging evidence', async () => {
+  const modes = [];
+  const port = { pullAndCheckSpace: async () => true, recordStagingEvidence: async (_candidate, mode) => { modes.push(mode); return true; } };
+  const config = { imageRepository: 'ghcr.io/a/b' };
+  for (const paymentMode of ['sandbox', 'simulated']) {
+    const adapter = createHostAdapter({ config, port, preflightImpl: async () => ({ paymentMode }) });
+    const c = { image: 'image' }; await adapter.preflight(c, 'staging'); await adapter.recordStagingEvidence(c);
+  }
+  assert.deepEqual(modes, ['sandbox', 'simulated']);
+  const missing = createHostAdapter({ config, port, preflightImpl: async () => ({}) });
+  await assert.rejects(missing.preflight({ image: 'image' }, 'staging'), /payment mode/);
+  const simulated = createHostAdapter({ config, port, preflightImpl: async () => ({ paymentMode: 'simulated' }) });
+  await assert.rejects(simulated.preflight({ image: 'image' }, 'production'), /payment mode/);
+});

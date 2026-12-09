@@ -4,7 +4,7 @@ import { migrate } from "./ui.mjs";
 
 const deliveryMachine = machines.find(machine => machine.id === "delivery");
 const transition = (from,to) => { const selected=deliveryMachine.transition(from,to); if (!selected) throw new Error("Недопустимый переход очереди."); return selected; };
-const priorities = { reply: 0, payment: 0, "block-open": 1, training: 3, homework: 3, habit: 3, checkin: 3, marketing: 4 };
+const priorities = { reply: 0, payment: 0, "payment-invoice": 0, "payment-receipt": 0, "block-open": 1, training: 3, homework: 3, habit: 3, checkin: 3, marketing: 4 };
 
 export function createOutbox(store, { authorizeReconciliation = () => false, excludedRecipient } = {}) {
   migrate(store, "outbox-1", `

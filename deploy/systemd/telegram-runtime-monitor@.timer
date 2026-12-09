@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodic Telegram runtime status for %i
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+Unit=telegram-runtime-monitor@%i.service
+
+[Install]
+WantedBy=timers.target

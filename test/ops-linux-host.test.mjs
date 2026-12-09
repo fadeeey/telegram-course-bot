@@ -19,7 +19,7 @@ test('fixed argv, isolated compose environment, stop and explicit compatibility 
     assert.equal(await p.checkSchemaWithoutWrite(candidate), true);
     assert.equal(await p.checkSchemaWithoutWrite({ ...candidate, runId: 8 }), false);
     await p.startAndSmoke(candidate);
-    await p.recordStagingEvidence(candidate);
+    await p.recordStagingEvidence(candidate, 'sandbox');
     await writeFile(join(dir, 'ledger.json'), JSON.stringify({ phase: 'committed', sequence: 3, current: candidate.image }));
     assert.equal(await p.verifyStagingEvidence(candidate), true);
     assert.equal(await p.verifyStagingEvidence({ ...candidate, digest: `sha256:${'b'.repeat(64)}` }), false);

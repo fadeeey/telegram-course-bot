@@ -98,14 +98,15 @@ export function createLinuxPort({ config: c, environment, run = execFile }) {
         catch (error) { if (attempt === 29) throw error; await new Promise(resolve => setTimeout(resolve, 2000)); }
       }
     },
-    async recordStagingEvidence(candidate) {
-      await writeFile(join(c.directory, `staging-${candidate.runId}.json`), JSON.stringify({ version: 1, runId: candidate.runId, digest: candidate.digest, sequence: candidate.sequence }) + '\n', { mode: 0o600, flag: 'wx' }); return true;
+    async recordStagingEvidence(candidate, paymentMode) {
+      if (!['sandbox', 'simulated'].includes(paymentMode)) throw Error('missing verified payment mode'); if (paymentMode === 'simulated') return true;
+      await writeFile(join(c.directory, `staging-${candidate.runId}.json`), JSON.stringify({ version: 1, runId: candidate.runId, digest: candidate.digest, sequence: candidate.sequence, paymentMode }) + '\n', { mode: 0o600, flag: 'wx' }); return true;
     },
     async verifyStagingEvidence(candidate) {
       try {
         const evidence = JSON.parse(await readFile(join(c.stagingDirectory, `staging-${candidate.runId}.json`), 'utf8'));
         const ledger = JSON.parse(await readFile(join(c.stagingDirectory, 'ledger.json'), 'utf8'));
-        return evidence.version === 1 && evidence.runId === candidate.runId && evidence.digest === candidate.digest && evidence.sequence === candidate.sequence && ledger.phase === 'committed' && ledger.sequence === candidate.sequence && ledger.current === candidate.image;
+        return evidence.version === 1 && evidence.paymentMode === 'sandbox' && evidence.runId === candidate.runId && evidence.digest === candidate.digest && evidence.sequence === candidate.sequence && ledger.phase === 'committed' && ledger.sequence === candidate.sequence && ledger.current === candidate.image;
       } catch { return false; }
     }
   };

@@ -1,0 +1,204 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { checkRootless } from '../tools/ops/rootless-check.mjs';
+
+const entry = ({ uid = 0, mode = 0o755, type = 'directory' } = {}) => ({ uid, mode, isDirectory: () => type === 'directory', isSocket: () => type === 'socket', isSymbolicLink: () => type === 'symlink' });
+function fixture() {
+  const calls = [];
+  const entries = { '/run': entry(), '/run/user': entry(), '/run/user/1000': entry({ uid: 1000, mode: 0o700 }), '/run/user/1000/docker.sock': entry({ uid: 1000, mode: 0o660, type: 'socket' }) };
+  const info = { SecurityOptions: ['name=seccomp', 'name=rootless'], CgroupVersion: '2', CgroupDriver: 'systemd', DockerRootDir: '/home/test/.local/share/docker' };
+  return { calls, entries, info, args: { platform: 'linux', uid: 1000, home: '/home/test', stat: async path => { if (!entries[path]) throw Error('missing'); return entries[path]; }, canonical: async path => path, run: async (exe, argv, options) => { calls.push({ exe, argv, options }); return { stdout: argv.includes('info') ? JSON.stringify(info) : '[]' }; } } };
+}
+test('uses only the process-owned rootless socket and checks external volumes', async () => {
+  const f = fixture();
+  const result = await checkRootless(f.args);
+  assert.equal(result.socket, '/run/user/1000/docker.sock');
+  assert.equal(f.calls.length, 4);
+  for (const call of f.calls) {
+    assert.equal(call.exe, '/usr/bin/docker');
+    assert.deepEqual(call.argv.slice(0, 2), ['--host', 'unix:///run/user/1000/docker.sock']);
+    assert.equal(call.options.env.DOCKER_HOST, undefined);
+    assert.equal(call.options.env.DOCKER_CONTEXT, undefined);
+  }
+  assert.deepEqual(f.calls.slice(1).map(x => x.argv[4]), ['telegram-staging-state', 'telegram-staging-content', 'telegram-staging-secrets']);
+});
+test('refuses platform, root, foreign, symlink and unsafe runtime socket before Docker invocation', async () => {
+  for (const variant of ['platform', 'root', 'parent', 'directory', 'socket', 'foreign']) {
+    const f = fixture();
+    if (variant === 'platform') f.args.platform = 'darwin';
+    if (variant === 'root') f.args.uid = 0;
+    if (variant === 'parent') f.entries['/run/user'] = entry({ type: 'symlink' });
+    if (variant === 'directory') f.entries['/run/user/1000'] = entry({ uid: 1000, mode: 0o755 });
+    if (variant === 'socket') f.entries['/run/user/1000/docker.sock'] = entry({ uid: 1000, type: 'symlink' });
+    if (variant === 'foreign') f.entries['/run/user/1000/docker.sock'] = entry({ uid: 2000, type: 'socket' });
+    await assert.rejects(checkRootless(f.args));
+    assert.equal(f.calls.length, 0);
+  }
+});
+test('blocks rootful daemon, unsupported cgroup, external data root and missing volume', async () => {
+  for (const variant of ['rootful', 'cgroup', 'driver', 'dataroot', 'volume']) {
+    const f = fixture();
+    if (variant === 'rootful') f.info.SecurityOptions = ['name=seccomp'];
+    if (variant === 'cgroup') f.info.CgroupVersion = '1';
+    if (variant === 'driver') f.info.CgroupDriver = 'none';
+    if (variant === 'dataroot') f.info.DockerRootDir = '/var/lib/docker';
+    if (variant === 'volume') { const original = f.args.run; f.args.run = async (...args) => { if (args[1].includes('inspect')) throw Error('volume missing'); return original(...args); }; }
+    await assert.rejects(checkRootless(f.args));
+  }
+});
+
+test('volume helper is offline and copied via exact container id through the user socket', async () => {
+  const { createRootlessPort } = await import('../tools/ops/rootless-host.mjs');
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'rootless-test-'));
+  const calls = [], id = 'a'.repeat(64);
+  try {
+    const port = createRootlessPort({ config: { helperImage: 'fixed' }, environment: 'staging', uid: 1000, home: '/home/test', run: async (exe, args) => {
+      calls.push({ exe, args });
+      if (args.includes('create')) return { stdout: `${id}\n` };
+      if (args.includes('inspect')) return { stdout: JSON.stringify({ Status: 'exited', ExitCode: 0, OOMKilled: false }) };
+      return { stdout: '' };
+    } });
+    const target = join(dir, 'snapshot');
+    await port.volumeSnapshot({ destination: target });
+    assert.deepEqual(calls.map(x => x.args[2]), ['create', 'start', 'inspect', 'cp', 'rm']);
+    for (const call of calls) assert.deepEqual(call.args.slice(0, 2), ['--host', 'unix:///run/user/1000/docker.sock']);
+    const create = calls[0].args;
+    assert.equal(create[create.indexOf('--network') + 1], 'none');
+    assert.equal(create[create.indexOf('--user') + 1], '1000:1000');
+    assert.equal(create[create.indexOf('--pull') + 1], 'never');
+    assert.ok(create.includes('type=volume,src=telegram-staging-state,dst=/state,readonly'));
+    assert.equal(create[create.indexOf('--entrypoint') + 1], '/usr/bin/flock');
+    assert.ok(create.includes('/state/.runtime.lock'));
+    assert.ok(create.includes('-x'));
+    assert.deepEqual(calls[3].args.slice(-2), [`${id}:/tmp/snapshot/.`, target]);
+    assert.equal(calls[4].args.at(-1), id);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('production resource probe requires finite effective CPU, memory and pids limits', async () => {
+  const { createRootlessPort } = await import('../tools/ops/rootless-host.mjs');
+  for (const [result, valid] of [['100000 100000\n536870912\n128\n', true], ['max 100000\n536870912\n128\n', false], ['100000 100000\nmax\n128\n', false], ['100000 100000\n536870912\nmax\n', false], ['200000 100000\n536870912\n128\n', false]]) {
+    const calls = [];
+    const port = createRootlessPort({ config: { helperImage: 'fixed' }, environment: 'production', uid: 1001, home: '/home/prod', run: async (_exe, args) => { calls.push(args); return { stdout: result }; } });
+    if (valid) assert.equal(await port.checkProductionResources(), true);
+    else await assert.rejects(port.checkProductionResources(), /not enforced/);
+    assert.deepEqual(calls[0].slice(0, 2), ['--host', 'unix:///run/user/1001/docker.sock']);
+    assert.ok(calls[0].includes('--cpus'));
+    assert.ok(calls[0].includes('--memory'));
+    assert.ok(calls[0].includes('--pids-limit'));
+  }
+});
+
+test('snapshot refuses a crashed helper and cleans up the exact container', async () => {
+  const { createRootlessPort } = await import('../tools/ops/rootless-host.mjs');
+  const id = 'b'.repeat(64), calls = [];
+  const port = createRootlessPort({ config: { helperImage: 'fixed' }, environment: 'staging', uid: 1000, home: '/home/test', run: async (_exe, args) => {
+    calls.push(args);
+    if (args.includes('create')) return { stdout: id };
+    if (args.includes('inspect')) return { stdout: JSON.stringify({ Status: 'exited', ExitCode: 1, OOMKilled: false }) };
+    return { stdout: '' };
+  } });
+  await assert.rejects(port.volumeSnapshot({ destination: '/not-created' }), /helper failed/);
+  assert.equal(calls.some(args => args.includes('cp')), false);
+  assert.deepEqual(calls.at(-1).slice(-3), ['rm', '-f', id]);
+});
+
+test('forced command rejects shell fragments and rollback without invoking Node', async () => {
+  const { spawnSync } = await import('node:child_process');
+  for (const command of ['', '0', '01', 'rollback', '123;id', '123 456', '-1']) {
+    const result = spawnSync('/bin/sh', ['tools/ops/rootless-command.sh'], { env: { HOME: '/nonexistent', SSH_ORIGINAL_COMMAND: command }, encoding: 'utf8' });
+    assert.equal(result.status, 1, command);
+    assert.match(result.stderr, /Expected a positive numeric run ID/);
+  }
+});
+
+test('backup preflight checks configured user-local restic repository before stopping', async () => {
+  const { createRootlessPort } = await import('../tools/ops/rootless-host.mjs');
+  const { tmpdir } = await import('node:os');
+  const calls = [];
+  const port = createRootlessPort({ config: { resticPath: '/home/test/.local/bin/restic', resticRepository: 'sftp:backup:/test', resticPasswordFile: '/home/test/.config/restic-password', snapshotDir: tmpdir(), minFreeBytes: 1 }, environment: 'staging', uid: 1000, home: '/home/test', run: async (exe, args) => { calls.push({ exe, args }); return { stdout: '[]' }; } });
+  assert.equal(await port.backupPreflight(), true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].exe, '/home/test/.local/bin/restic');
+  assert.deepEqual(calls[0].args, ['-r', 'sftp:backup:/test', '--password-file', '/home/test/.config/restic-password', 'snapshots', '--json', '--no-lock']);
+});
+
+test('backup rejects a stopped or different running release before repository access', async () => {
+  const { createRootlessPort } = await import('../tools/ops/rootless-host.mjs');
+  const id = 'a'.repeat(64), image = `ghcr.io/a/b@sha256:${'b'.repeat(64)}`;
+  for (const kind of ['absent', 'wrong']) {
+    const calls = [];
+    const port = createRootlessPort({ config: {}, environment: 'staging', uid: 1000, home: '/home/test', run: async (_exe, args) => {
+      calls.push(args);
+      if (args.includes('ps')) return { stdout: kind === 'absent' ? '' : id };
+      if (args.includes('inspect')) return { stdout: 'true|"other"' };
+      throw Error('unexpected command');
+    } });
+    await assert.rejects(port.backupPreflight({ image }), /current service|differs/);
+    assert.equal(calls.some(args => args.includes('snapshots')), false);
+  }
+});
+
+test('only the protected account-owned staging repository permits a local restic path', async () => {
+  const { checkRootlessRepository } = await import('../tools/ops/rootless-host.mjs');
+  assert.equal(typeof checkRootlessRepository, 'function');
+  const { mkdtemp, mkdir, rm, symlink, chmod, chown } = await import('node:fs/promises');
+  const { homedir } = await import('node:os');
+  const { join } = await import('node:path');
+  const home = await mkdtemp(join(homedir(), '.restic-guard-'));
+  const repo = join(home, '.local/share/telegram-runtime/restic-staging');
+  const processUid = process.getuid(), uid = processUid === 0 ? 1000 : processUid;
+  try {
+    await mkdir(repo, { recursive: true, mode: 0o700 }); await chmod(repo, 0o700);
+    if (processUid === 0) {
+      await assert.rejects(checkRootlessRepository(repo, { environment: 'staging', home, uid: processUid }));
+      await chown(repo, uid, -1);
+    }
+    assert.equal(await checkRootlessRepository(repo, { environment: 'staging', home, uid }), true);
+    await assert.rejects(checkRootlessRepository(repo, { environment: 'production', home, uid }));
+    await assert.rejects(checkRootlessRepository(join(home, 'elsewhere'), { environment: 'staging', home, uid }));
+    assert.equal(await checkRootlessRepository('sftp:backup:/verified', { environment: 'production', home, uid }), true);
+    await chmod(repo, 0o755); await assert.rejects(checkRootlessRepository(repo, { environment: 'staging', home, uid })); await chmod(repo, 0o700);
+    await assert.rejects(checkRootlessRepository(repo, { environment: 'staging', home, uid: uid + 1 }));
+    await rm(repo, { recursive: true }); await symlink(home, repo);
+    await assert.rejects(checkRootlessRepository(repo, { environment: 'staging', home, uid }));
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
+
+test('simulated staging evidence cannot authorize production promotion', async () => {
+  const { createRootlessPort } = await import('../tools/ops/rootless-host.mjs');
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'evidence-mode-'));
+  const candidate = { runId: 321, digest: 'sha256:' + 'a'.repeat(64), sequence: 4, image: 'ghcr.io/a/b@sha256:' + 'a'.repeat(64) };
+  try {
+    const port = createRootlessPort({ config: { directory: dir, stagingDirectory: dir }, environment: 'staging', uid: 1000, home: '/home/test' });
+    await writeFile(join(dir, 'ledger.json'), JSON.stringify({ phase: 'committed', sequence: candidate.sequence, current: candidate.image }));
+    await port.recordStagingEvidence(candidate, 'simulated');
+    await assert.rejects(import('node:fs/promises').then(fs => fs.stat(join(dir, 'staging-321.json'))), { code: 'ENOENT' });
+    assert.equal(await port.verifyStagingEvidence(candidate), false);
+    await port.recordStagingEvidence(candidate, 'sandbox');
+    assert.equal(await port.verifyStagingEvidence(candidate), true);
+    await rm(join(dir, 'staging-321.json'));
+    await writeFile(join(dir, 'staging-321.json'), JSON.stringify({ version: 1, runId: candidate.runId, digest: candidate.digest, sequence: candidate.sequence }));
+    assert.equal(await port.verifyStagingEvidence(candidate), false);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('volume preflight returns the mode attested by its offline helper', async () => {
+  const { createRootlessPort } = await import('../tools/ops/rootless-host.mjs');
+  const id = 'a'.repeat(64), calls = [];
+  const port = createRootlessPort({ config: { helperImage: 'fixed' }, environment: 'staging', uid: 1000, home: '/home/test', run: async (_exe, args) => {
+    calls.push(args);
+    if (args.includes('create')) return { stdout: id };
+    if (args.includes('start')) return { stdout: JSON.stringify({ paymentMode: 'simulated' }) };
+    if (args.includes('inspect')) return { stdout: JSON.stringify({ Status: 'exited', ExitCode: 0, OOMKilled: false }) };
+    return { stdout: '' };
+  } });
+  assert.deepEqual(await port.volumePreflight({ image: 'image', registry: 'registry', environment: 'staging' }), { paymentMode: 'simulated' });
+  assert.ok(calls[0].includes('--network')); assert.ok(calls[0].includes('--read-only'));
+});

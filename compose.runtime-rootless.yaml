@@ -1,0 +1,49 @@
+# Volumes are provisioned separately for the selected environment.
+services:
+  telegram:
+    image: ${RUNTIME_IMAGE_REPOSITORY:?Set the verified GHCR repository}@sha256:${RUNTIME_IMAGE_DIGEST:?Set the verified 64-hex digest}
+    init: true
+    user: "1000:1000"
+    read_only: true
+    restart: unless-stopped
+    stop_grace_period: 60s
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: ${RUNTIME_CPUS:-0}
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      TELEGRAM_DEPLOY_CONTRACT: /run/runtime-secrets/deploy-contract.json
+      TELEGRAM_ENV_FILE: /run/runtime-secrets/bot.env
+      TELEGRAM_STATE_FILE: /var/lib/telegram-bot/telegram-offset.json
+      COURSE_MEDIA_DIR: /app/course-media
+    volumes:
+      - type: volume
+        source: state
+        target: /var/lib/telegram-bot
+        volume: { nocopy: true }
+      - type: volume
+        source: content
+        target: /app/course-media
+        read_only: true
+        volume: { nocopy: true }
+      - type: volume
+        source: secrets
+        target: /run/runtime-secrets
+        read_only: true
+        volume: { nocopy: true }
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8082/healthz').then(r=>{if(!r.ok)process.exitCode=1}).catch(()=>{process.exitCode=1})"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+volumes:
+  state: { external: true, name: "telegram-${RUNTIME_ENVIRONMENT:?}-state" }
+  content: { external: true, name: "telegram-${RUNTIME_ENVIRONMENT:?}-content" }
+  secrets: { external: true, name: "telegram-${RUNTIME_ENVIRONMENT:?}-secrets" }

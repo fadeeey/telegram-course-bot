@@ -1,0 +1,23 @@
+{
+  "uid": 1001,
+  "repository": "OWNER/REPOSITORY",
+  "workflowId": 123456,
+  "imageRepository": "ghcr.io/owner/repository",
+  "helperImage": "ghcr.io/owner/repository@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "platform": "linux/amd64",
+  "artifactHosts": ["objects.example.invalid"],
+  "contentRevision": "REPLACE_WITH_EXACT_REVISION",
+  "allowedSchemaHashes": ["REPLACE_WITH_APPROVED_SHA256"],
+  "project": "telegram-staging",
+  "composeFile": "/home/botdeploy/.local/lib/telegram-runtime/compose.runtime-rootless.yaml",
+  "emptyEnvFile": "/home/botdeploy/.config/telegram-runtime/empty.env",
+  "directory": "/home/botdeploy/.local/state/telegram-runtime/staging",
+  "snapshotDir": "/home/botdeploy/.local/state/telegram-runtime/staging-snapshots",
+  "stagingDirectory": "/home/botdeploy/.local/state/telegram-runtime/staging",
+  "githubTokenFile": "/home/botdeploy/.config/telegram-runtime/github-token",
+  "resticPath": "/home/botdeploy/.local/bin/restic",
+  "resticRepository": "sftp:backup-host:/backups/telegram-staging",
+  "resticPasswordFile": "/home/botdeploy/.config/telegram-runtime/restic-password",
+  "approvalFile": "/home/botdeploy/.config/telegram-runtime/staging-approval.json",
+  "minFreeBytes": 1073741824
+}

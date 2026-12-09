@@ -1,7 +1,7 @@
 import { open, readFile, mkdir, rename, rmdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
-async function durableWrite(path, value) {
+export async function durableWrite(path, value) {
   const tmp = `${path}.new`;
   const f = await open(tmp, 'wx', 0o600);
   try { await f.writeFile(JSON.stringify(value) + '\n'); await f.sync(); } finally { await f.close(); }

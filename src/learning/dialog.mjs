@@ -52,8 +52,8 @@ export function purchaseCompleteScreen(store, member, canEdit = true) {
 }
 
 export function createLearningDialog(store, {
-  handlers = [], media = new Map(), botId = 0, onPurchase = () => {},
-  isFamilyGuest = () => false, marketingEnabled = false, externalPayments = false, access = () => undefined,
+  handlers = [], media = new Map(), botId = 0, onPurchase = () => {}, onPaymentRequest = () => {}, needsPaymentContact = () => false,
+  isFamilyGuest = () => false, marketingEnabled = false, externalPayments = false, simulatedPayment = false, access = () => undefined,
 } = {}) {
   migrate(store, "dialog-1", `
     CREATE TABLE learning_forms (
@@ -76,13 +76,13 @@ export function createLearningDialog(store, {
   function checkoutScreen(order, chooseRole = false) {
     const role = order.buyer_role;
     const selecting = !role || chooseRole;
-    return screen("«" + courseTitle + "» — " + money(order.amount) + "\n" +
+    return screen((simulatedPayment ? "Тестовая оплата: деньги не списываются.\n\n" : "") + "«" + courseTitle + "» — " + money(order.amount) + "\n" +
       (order.promo_id ? "Применён промокод АМД.\n" : "") +
       inclusions + "\n" +
       (selecting ? "\nДля кого вы покупаете курс?" : "\nРоль вашего аккаунта: " + roleNames[role] + "."),
     selecting && [button("Я родитель, покупаю ребёнку", "buy-role:" + order.id + ":parent")],
     selecting && [button("Я спортсмен, покупаю себе", "buy-role:" + order.id + ":athlete")],
-    !selecting && [button(externalPayments ? "Открыть счёт" : "Подтвердить оплату", (externalPayments ? "provider-" : "pay-") + role + ":" + order.id, "success")],
+    !selecting && [button(externalPayments ? "Открыть счёт" : simulatedPayment ? "Подтвердить тестовую оплату" : "Подтвердить оплату", (externalPayments ? "provider-" : "pay-") + role + ":" + order.id, "success")],
     !selecting && [button("Изменить роль", "buy-role:" + order.id)],
     [button("Ввести промокод", "promo-order:" + order.id)],
     chooseRole && role && [button("Изменить вариант оплаты", "payment-options")],
@@ -93,9 +93,9 @@ export function createLearningDialog(store, {
     const active = store.pendingOrder(id);
     if (active) return checkoutScreen(active);
     const offer = store.offer(id);
-    return screen("«" + courseTitle + "»\n\nБез промокода — " + money(offer.amount) + "\nС промокодом АМД — " + money(store.config.amdPrice) +
+    return screen((simulatedPayment ? "Тестовая оплата: деньги не списываются.\n\n" : "") + "«" + courseTitle + "»\n\nБез промокода — " + money(offer.amount) + "\nС промокодом АМД — " + money(store.config.amdPrice) +
       "\n\n" + inclusions + "\n\nКурс можно купить себе или ребёнку.",
-      [button("Оплатить", "payment-options", "primary")], [button("Пока не покупаю", "decline"), program],
+      [button(simulatedPayment ? "Тестовая оплата" : "Оплатить", "payment-options", "primary")], [button("Пока не покупаю", "decline"), program],
       marketingEnabled && account.audience !== "athlete" && [button("Напомнить о курсе", "marketing:ask")], [button("Назад", "start")], [help]);
   }
 
@@ -162,7 +162,7 @@ export function createLearningDialog(store, {
       case "payment-options":
         requireThat(mayBuy, purchaseDenied);
         clear();
-        return screen("У вас есть промокод АМД?", [button("Ввести промокод", "promo"), button("Нет промокода", "checkout")], [backToOffer]);
+        return screen((simulatedPayment ? "Тестовая оплата: деньги не списываются.\n\n" : "") + "У вас есть промокод АМД?", [button("Ввести промокод", "promo"), button("Нет промокода", "checkout")], [backToOffer]);
       case "promo":
         requireThat(mayBuy, purchaseDenied);
         {
@@ -201,12 +201,12 @@ export function createLearningDialog(store, {
         if (!order) return screen("Заказ не найден.", [button("Настройки", "settings"), menu]);
         if (order.status === 'pending') return checkoutScreen(order);
         const status = {paid:'Оплачен', cancelled:'Отменён', expired:'Срок счёта истёк', refunded:'Возврат подтверждён'}[order.status] ?? 'Уточняется';
-        return screen("Мой заказ\n\n«" + courseTitle + "»\nСумма: " + money(order.amount) + "\nСтатус: " + status + ".",
+        return screen((simulatedPayment ? "Тестовая оплата: деньги не списывались.\n\n" : "") + "Мой заказ\n\n«" + courseTitle + "»\nСумма: " + money(order.amount) + "\nСтатус: " + status + ".",
           [button("Настройки", "settings"), menu]);
       }
       case "receipts": {
         const receipts = store.all("SELECT kind,created_at FROM learning_receipts WHERE account_id=? ORDER BY created_at DESC", id);
-        return screen(receipts.length ? "Подтверждения\n\n" + receipts.map(r => r.kind === "payment" ? "Оплата была подтверждена." : "Семейная привязка была подтверждена. Актуальный доступ — в разделе курса.").join("\n") : "Подтверждений пока нет.", [menu]);
+        return screen(receipts.length ? "Подтверждения\n\n" + receipts.map(r => r.kind === "payment" ? (simulatedPayment ? "Тестовая оплата подтверждена, списания не было." : "Оплата была подтверждена.") : "Семейная привязка была подтверждена. Актуальный доступ — в разделе курса.").join("\n") : "Подтверждений пока нет.", [menu]);
       }
       case "id":
         return screen("ID вашего аккаунта: " + id, [menu]);
@@ -241,6 +241,11 @@ export function createLearningDialog(store, {
         return purchaseCompleteScreen(store, enrollment, ["shared", "athlete"].includes(access(id)?.role));
       }
       if (active?.id !== orderId || active.buyer_role !== expectedRole) return screen(errors.order_inactive, [backToOffer], [menu]);
+      if (needsPaymentContact(orderId)) {
+        begin("payment-contact", { orderId, role: expectedRole });
+        return screen("Введите email или телефон для чека.", [button("Назад", "order-view:" + orderId)]);
+      }
+      onPaymentRequest(id, orderId, expectedRole);
       return { paymentRequest: { owner: id, orderId, role: expectedRole } };
     }
     if (externalPayments) return screen("Для оплаты откройте счёт заново.", [backToOffer], [menu]);
@@ -304,6 +309,16 @@ export function createLearningDialog(store, {
         if (args.form?.kind === "onboarding-name" && action !== "input" && action !== "start") {
           store.run("UPDATE learning_address SET completed=1 WHERE account_id=?", id);
           clear();
+        }
+        if (action === "input" && args.form?.kind === "payment-contact") {
+          const value = typeof input === "string" ? input.trim() : "";
+          const kind = value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) ? "email" : /^\+?[0-9]{10,15}$/.test(value) ? "phone" : undefined;
+          if (!kind) return screen("Введите корректный email или телефон для чека.", [button("Назад", "order-view:" + args.form.orderId)]);
+          const order = store.pendingOrder(id);
+          if (!order || order.id !== args.form.orderId || order.buyer_role !== args.form.role) { clear(); return screen("Счёт устарел. Откройте заказ заново.", [menu]); }
+          onPaymentRequest(id, order.id, args.form.role, { kind, value });
+          clear();
+          return { paymentRequest: { owner: id, orderId: order.id, role: args.form.role } };
         }
         let member = access(id);
         if (action === "rules-accept") {

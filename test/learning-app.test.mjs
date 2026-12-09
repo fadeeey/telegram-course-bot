@@ -351,3 +351,18 @@ test('ошибку и истечение семейного кода можно 
  advance(600000);flow(id,'family-code:'+invite.id);const expired=flow(id,'input',request.code);assert.match(expired.text,/Код истёк/);flow(id,flat(expired).find(b=>b.text==='Назад').callback_data);
  const fresh=app.family.reissue(96,request.id);flow(id,'family-code:'+invite.id);assert.match(flow(id,'input',fresh.code).text,/Подключить аккаунт/);
 });
+
+test('staging simulated checkout clearly labels the confirmation and access as test only', async () => {
+  const { createLearningApplication } = await import('../src/learning/app.mjs');
+  const app = createLearningApplication(':memory:', { secret: 'fixture', botId: 1, simulatedPayment: true });
+  try {
+    await app.handle(989, 'start'); await app.handle(989, 'checkout'); const order = app.store.pendingOrder(989);
+    const checkout = await app.handle(989, 'buy-role:' + order.id + ':parent');
+    assert.match(checkout.text, /тестов/i); assert.ok(checkout.reply_markup.inline_keyboard.flat().some(b => /тестов/i.test(b.text) && /^pay-parent:/.test(b.callback_data)));
+    const paid = await app.handle(989, 'pay-parent:' + order.id); assert.match(paid.text, /тестов/i);
+    assert.equal(app.store.one('SELECT status FROM orders WHERE id=?', order.id).status, 'paid');
+    const notice = app.prepareNotice({ kind: 'payment', recipient: 989, data: { order_id: order.id } }); assert.match(notice.text, /тестов/i);
+    assert.match((await app.handle(989, 'my-order')).text, /тестов/i);
+    assert.match((await app.handle(989, 'receipts')).text, /тестов/i);
+  } finally { app.close(); }
+});
