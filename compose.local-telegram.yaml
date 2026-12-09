@@ -3,12 +3,12 @@ services:
     environment:
       TELEGRAM_LOCAL_API: "1"
     volumes:
-      - ./var/course-release-full:/app/course-media:ro
+      - ${COURSE_RELEASE_DIR:-./var/course-release-full}:/app/course-media:ro
   paykeeper-sandbox:
     environment:
       TELEGRAM_LOCAL_API: "1"
     volumes:
-      - ./var/course-release-full:/app/course-media:ro
+      - ${COURSE_RELEASE_DIR:-./var/course-release-full}:/app/course-media:ro
   telegram-bot-api:
     profiles: ["local-api"]
     build:
@@ -20,7 +20,7 @@ services:
       TELEGRAM_API_HASH: "${TELEGRAM_API_HASH:?Нужен TELEGRAM_API_HASH в .env}"
     volumes:
       - telegram_api_data:/data
-      - ./var/course-release-full:/app/course-media:ro
+      - ${COURSE_RELEASE_DIR:-./var/course-release-full}:/app/course-media:ro
     cap_drop:
       - ALL
     security_opt:

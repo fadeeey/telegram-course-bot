@@ -39,3 +39,16 @@ test('release preflight accepts simulated learning in staging but never producti
     contract.paymentMode = 'sandbox'; await save(); assert.equal((await preflight({ ...args, environment: 'production' })).contentCount, 1);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('preflight permits local transport only in staging', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ops-local-'));
+  try {
+    const contentDir = join(dir, 'content'); await mkdir(contentDir); await writeFile(join(contentDir, 'lesson.pdf'), 'synthetic');
+    const contract = { version: 1, environment: 'staging', bot: { id: 1, username: 'test_bot' }, courseMode: 'learning', paymentMode: 'sandbox', telegramApi: 'local', stateDir: '/var/lib/telegram-bot', contentRoot: '/app/course-media', content: [{ path: 'lesson.pdf', sha256: createHash('sha256').update('synthetic').digest('hex') }] };
+    const contractFile = join(dir, 'contract.json'), save = () => writeFile(contractFile, JSON.stringify(contract)); await save();
+    const args = { image: `ghcr.io/example/bot@sha256:${'a'.repeat(64)}`, registry: 'ghcr.io/example/bot', contractFile, contentDir, environment: 'staging' };
+    assert.equal((await preflight(args)).telegramApi, 'local');
+    contract.environment = 'production'; await save(); await assert.rejects(preflight({ ...args, environment: 'production' }));
+    contract.environment = 'staging'; contract.telegramApi = 'untrusted'; await save(); await assert.rejects(preflight(args));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

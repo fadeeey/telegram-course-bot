@@ -1,7 +1,13 @@
-import { readFileSync, realpathSync, readdirSync, statSync, lstatSync } from 'node:fs';
+import { readFileSync, realpathSync, readdirSync, statSync, lstatSync, openSync, readSync, closeSync } from 'node:fs';
 import { resolve, relative, isAbsolute, sep, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { parseEnv } from 'node:util';
+
+function sha256File(path) {
+  const fd = openSync(path, 'r'), hash = createHash('sha256'), buffer = Buffer.allocUnsafe(1024 * 1024);
+  try { let n; while ((n = readSync(fd, buffer, 0, buffer.length, null)) > 0) hash.update(buffer.subarray(0, n)); return hash.digest('hex'); }
+  finally { closeSync(fd); }
+}
 
 const fail = () => { throw new Error('Проверьте настройки runtime-контракта.'); };
 const inside = (root, path) => { const r = relative(root, path); return r && !r.startsWith('..' + sep) && r !== '..' && !isAbsolute(r); };
@@ -19,7 +25,7 @@ export function loadContract(env = process.env) {
   if (c.paymentMode === 'simulated' && (c.environment !== 'staging' || c.courseMode !== 'learning' || ['PAYKEEPER_TERMINAL_URL', 'PAYKEEPER_API_LOGIN', 'PAYKEEPER_API_PASSWORD', 'PAYKEEPER_POST_SECRET', 'PAYKEEPER_FISCAL_PROFILE', 'PAYKEEPER_DEMO_PREVIEW_TELEGRAM_ID', 'PAYKEEPER_DEMO_PREVIEW_METHOD'].some(key => env[key]))) fail();
   if (env.PAYKEEPER_CALLBACK_LISTEN_HOST && (env.PAYKEEPER_CALLBACK_LISTEN_HOST !== '0.0.0.0' || c.paymentMode !== 'sandbox')) fail();
   if ((env.TELEGRAM_COURSE_MODE || 'off') !== c.courseMode || (env.LEARNING_PAYMENT_MODE || 'none') !== c.paymentMode || env.TELEGRAM_BOT_USERNAME?.replace(/^@/, '').toLowerCase() !== c.bot.username.toLowerCase()) fail();
-  if (env.TELEGRAM_LOCAL_API === '1' || env.COURSE_USE_FIXTURES === '1') fail();
+  if (![undefined, 'cloud', 'local'].includes(c.telegramApi) || (c.telegramApi === 'local' && c.environment !== 'staging') || (env.TELEGRAM_LOCAL_API === '1') !== (c.telegramApi === 'local') || (env.TELEGRAM_LOCAL_API && !['0', '1'].includes(env.TELEGRAM_LOCAL_API)) || env.COURSE_USE_FIXTURES === '1') fail();
   if (!isAbsolute(c.stateDir ?? '') || !isAbsolute(env.TELEGRAM_STATE_FILE ?? '') || !inside(resolve(c.stateDir), resolve(env.TELEGRAM_STATE_FILE)) || !isAbsolute(c.contentRoot ?? '') || !Array.isArray(c.content) || !c.content.length) fail();
   const stateRoot = realpathSync(c.stateDir);
   const stateParent = realpathSync(resolve(env.TELEGRAM_STATE_FILE, '..'));
@@ -30,7 +36,7 @@ export function loadContract(env = process.env) {
   for (const item of c.content) {
     if (typeof item.path !== 'string' || isAbsolute(item.path) || item.path.split('/').some(x => !x || x === '.' || x === '..') || !/^[a-f0-9]{64}$/.test(item.sha256 ?? '') || seen.has(item.path)) fail();
     const path = realpathSync(resolve(root, item.path));
-    if (!inside(root, path) || !statSync(path).isFile() || createHash('sha256').update(readFileSync(path)).digest('hex') !== item.sha256) fail();
+    if (!inside(root, path) || !statSync(path).isFile() || sha256File(path) !== item.sha256) fail();
     seen.add(item.path);
   }
   if (['preview', 'sandbox', 'learning'].includes(c.courseMode)) {
@@ -56,7 +62,7 @@ export function bindVerifiedMedia(contract, media) {
     const path = realpathSync(asset.path);
     const name = relative(root, path).split(sep).join('/');
     const digest = declared.get(name);
-    if (!inside(root, path) || !digest || createHash('sha256').update(readFileSync(path)).digest('hex') !== digest) fail();
+    if (!inside(root, path) || !digest || sha256File(path) !== digest) fail();
     media.set(key, { ...asset, fingerprint: 'sha256:' + digest });
   }
   return media;

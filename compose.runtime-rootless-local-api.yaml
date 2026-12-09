@@ -1,0 +1,53 @@
+# Staging-only overlay, selected exclusively by rootless-host after trusted config validation.
+services:
+  telegram:
+    environment:
+      TELEGRAM_LOCAL_API: "1"
+    depends_on:
+      - telegram-bot-api
+  telegram-bot-api:
+    image: ${RUNTIME_LOCAL_API_IMAGE:?Set verified Local Bot API digest}
+    init: true
+    user: "1000:1000"
+    read_only: true
+    restart: unless-stopped
+    stop_grace_period: 60s
+    pids_limit: 256
+    mem_limit: 1024m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        api_id=$$(cat /run/api-credentials/api-id)
+        api_hash=$$(cat /run/api-credentials/api-hash)
+        case "$$api_id" in ''|*[!0-9]*) exit 1 ;; esac
+        if [ "$${#api_id}" -gt 10 ] || [ "$$api_id" -lt 1 ] || [ "$$api_id" -gt 2147483647 ]; then exit 1; fi
+        case "$$api_hash" in *[!0-9a-fA-F]*|'') exit 1 ;; esac
+        [ "$${#api_hash}" -eq 32 ] || exit 1
+        export TELEGRAM_API_ID="$$api_id" TELEGRAM_API_HASH="$$api_hash"
+        exec /usr/local/bin/telegram-bot-api --local --http-port=8081 --dir=/data
+    volumes:
+      - type: volume
+        source: api-data
+        target: /data
+        volume: { nocopy: true }
+      - type: volume
+        source: api-credentials
+        target: /run/api-credentials
+        read_only: true
+        volume: { nocopy: true }
+      - type: volume
+        source: content
+        target: /app/course-media
+        read_only: true
+        volume: { nocopy: true }
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    # The server handles token-bearing API URLs; do not persist its output.
+    logging:
+      driver: none
+volumes:
+  api-data: { external: true, name: telegram-staging-api-data }
+  api-credentials: { external: true, name: telegram-staging-api-credentials }
