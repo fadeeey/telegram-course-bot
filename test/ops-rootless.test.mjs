@@ -145,13 +145,18 @@ test('backup rejects a stopped or different running release before repository ac
 test('only the protected account-owned staging repository permits a local restic path', async () => {
   const { checkRootlessRepository } = await import('../tools/ops/rootless-host.mjs');
   assert.equal(typeof checkRootlessRepository, 'function');
-  const { mkdtemp, mkdir, rm, symlink, chmod } = await import('node:fs/promises');
+  const { mkdtemp, mkdir, rm, symlink, chmod, chown } = await import('node:fs/promises');
   const { homedir } = await import('node:os');
   const { join } = await import('node:path');
   const home = await mkdtemp(join(homedir(), '.restic-guard-'));
-  const repo = join(home, '.local/share/telegram-runtime/restic-staging'), uid = process.getuid();
+  const repo = join(home, '.local/share/telegram-runtime/restic-staging');
+  const processUid = process.getuid(), uid = processUid === 0 ? 1000 : processUid;
   try {
     await mkdir(repo, { recursive: true, mode: 0o700 }); await chmod(repo, 0o700);
+    if (processUid === 0) {
+      await assert.rejects(checkRootlessRepository(repo, { environment: 'staging', home, uid: processUid }));
+      await chown(repo, uid, -1);
+    }
     assert.equal(await checkRootlessRepository(repo, { environment: 'staging', home, uid }), true);
     await assert.rejects(checkRootlessRepository(repo, { environment: 'production', home, uid }));
     await assert.rejects(checkRootlessRepository(join(home, 'elsewhere'), { environment: 'staging', home, uid }));
