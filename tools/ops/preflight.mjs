@@ -9,7 +9,7 @@ export async function preflight({ image, registry, contractFile, contentDir, env
   const contract = JSON.parse(await readFile(contractFile, 'utf8'));
   if (contract.version !== 1 || contract.environment !== environment || contract.stateDir !== '/var/lib/telegram-bot' || contract.contentRoot !== '/app/course-media' || !Array.isArray(contract.content) || !contract.content.length) throw Error('contract mismatch');
   if (!contract.bot || !Number.isSafeInteger(contract.bot.id) || contract.bot.id <= 0 || !/^[A-Za-z0-9_]{5,32}$/.test(contract.bot.username || '')) throw Error('invalid bot identity');
-  if (!['learning'].includes(contract.courseMode) || contract.paymentMode !== 'sandbox') throw Error('unapproved mode');
+  if (contract.courseMode !== 'learning' || !(contract.paymentMode === 'sandbox' || (environment === 'staging' && contract.paymentMode === 'simulated'))) throw Error('unapproved mode');
   const root = await realpath(contentDir), seen = new Set();
   for (const entry of contract.content) {
     if (!entry || typeof entry.path !== 'string' || isAbsolute(entry.path) || !/^[a-f0-9]{64}$/.test(entry.sha256) || seen.has(entry.path)) throw Error('invalid content entry');
@@ -32,7 +32,7 @@ export async function preflight({ image, registry, contractFile, contentDir, env
     }
   }
   await checkAll(root);
-  return { environment, digest: image.split('@')[1], contentCount: seen.size };
+  return { environment, digest: image.split('@')[1], contentCount: seen.size, paymentMode: contract.paymentMode };
 }
 if (process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname)) {
   const [image, registry, contractFile, contentDir, environment] = process.argv.slice(2);

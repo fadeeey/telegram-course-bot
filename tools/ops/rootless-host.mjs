@@ -26,13 +26,23 @@ async function protectedPath(path, uid, directory = false) {
     p = dirname(p);
   }
 }
+export async function checkRootlessRepository(value, { environment, uid, home }) {
+  if (!['staging', 'production'].includes(environment)) throw Error('invalid environment');
+  if (validResticRepository(value)) return true;
+  if (environment !== 'staging' || !Number.isInteger(uid) || uid < 1 || typeof home !== 'string' || !isAbsolute(home) || resolve(home) !== home || value !== join(home, '.local/share/telegram-runtime/restic-staging')) throw Error('invalid rootless restic repository');
+  await protectedPath(value, uid, true);
+  const entry = await lstat(value);
+  if (entry.uid !== uid || (entry.mode & 0o7777) !== 0o700) throw Error('local staging repository must be private and account-owned');
+  return true;
+}
 export async function loadRootlessConfig(environment, { uid, home }) {
   if (!['staging', 'production'].includes(environment) || !Number.isInteger(uid) || uid < 1) throw Error('invalid account or environment');
   const path = join(home, '.config/telegram-runtime', `${environment}.json`);
   await protectedPath(path, uid);
   const c = JSON.parse(await readFile(path, 'utf8'));
   if (c.uid !== uid || (environment === 'production' && (!Number.isInteger(c.stagingUid) || c.stagingUid < 1 || c.stagingUid === uid))) throw Error('separate environment account required');
-  if (c.project !== `telegram-${environment}` || (!/^ghcr\.io\/[a-z0-9._/-]+$/.test(c.imageRepository || '') || !new RegExp(`^${c.imageRepository.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@sha256:[a-f0-9]{64}$`).test(c.helperImage || '')) || !Number.isSafeInteger(c.minFreeBytes) || c.minFreeBytes < 1 || !validResticRepository(c.resticRepository)) throw Error('invalid rootless configuration');
+  if (c.project !== `telegram-${environment}` || (!/^ghcr\.io\/[a-z0-9._/-]+$/.test(c.imageRepository || '') || !new RegExp(`^${c.imageRepository.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@sha256:[a-f0-9]{64}$`).test(c.helperImage || '')) || !Number.isSafeInteger(c.minFreeBytes) || c.minFreeBytes < 1) throw Error('invalid rootless configuration');
+  await checkRootlessRepository(c.resticRepository, { environment, uid, home });
   if (c.resticPath !== join(home, '.local/bin/restic')) throw Error('invalid restic executable path');
   for (const key of ['composeFile', 'emptyEnvFile', 'githubTokenFile', 'resticPasswordFile', 'approvalFile', 'resticPath']) await protectedPath(c[key], uid);
   await access(c.resticPath, constants.X_OK);
@@ -58,10 +68,11 @@ export function createRootlessPort({ config: c, environment, uid, home, run = ex
     const id = result.stdout.trim();
     if (!/^[a-f0-9]{64}$/.test(id)) throw Error('invalid helper container ID');
     try {
-      await docker(['start', '-a', id]);
+      const started = await docker(['start', '-a', id]);
       const state = JSON.parse((await docker(['inspect', '--format', '{{json .State}}', id])).stdout);
       if (state.Status !== 'exited' || state.ExitCode !== 0 || state.OOMKilled !== false) throw Error('helper failed');
       if (destination) { await mkdir(destination, { mode: 0o700 }); await docker(['cp', `${id}:/tmp/snapshot/.`, destination]); }
+      return started.stdout;
     } finally { await docker(['rm', '-f', id]); }
   };
   return {
@@ -73,7 +84,8 @@ export function createRootlessPort({ config: c, environment, uid, home, run = ex
       return true;
     },
     async volumePreflight({ image, registry, environment: env }) {
-      await helper('preflight', [image, registry, env], ['--mount', `type=volume,src=${volume('content')},dst=/content,readonly`, '--mount', `type=volume,src=${volume('secrets')},dst=/secrets,readonly`]);
+      const output = await helper('preflight', [image, registry, env], ['--mount', `type=volume,src=${volume('content')},dst=/content,readonly`, '--mount', `type=volume,src=${volume('secrets')},dst=/secrets,readonly`]);
+      return JSON.parse(output);
     },
     async volumeSnapshot({ destination }) {
       await helper('snapshot', [], ['--mount', `type=volume,src=${volume('state')},dst=/state,readonly`], destination);
@@ -125,9 +137,9 @@ export function createRootlessPort({ config: c, environment, uid, home, run = ex
         catch (error) { if (i === 29) throw error; await new Promise(resolve => setTimeout(resolve, 2000)); }
       }
     },
-    async recordStagingEvidence(candidate) { await writeFile(join(c.directory, `staging-${candidate.runId}.json`), JSON.stringify({ version: 1, runId: candidate.runId, digest: candidate.digest, sequence: candidate.sequence }) + '\n', { mode: 0o600, flag: 'wx' }); return true; },
+    async recordStagingEvidence(candidate, paymentMode) { if (!['sandbox', 'simulated'].includes(paymentMode)) throw Error('missing verified payment mode'); if (paymentMode === 'simulated') return true; await writeFile(join(c.directory, `staging-${candidate.runId}.json`), JSON.stringify({ version: 1, runId: candidate.runId, digest: candidate.digest, sequence: candidate.sequence, paymentMode }) + '\n', { mode: 0o600, flag: 'wx' }); return true; },
     async verifyStagingEvidence(candidate) {
-      try { const evidence = JSON.parse(await readFile(join(c.stagingDirectory, `staging-${candidate.runId}.json`), 'utf8')), ledger = JSON.parse(await readFile(join(c.stagingDirectory, 'ledger.json'), 'utf8')); return evidence.version === 1 && evidence.runId === candidate.runId && evidence.digest === candidate.digest && evidence.sequence === candidate.sequence && ledger.phase === 'committed' && ledger.sequence === candidate.sequence && ledger.current === candidate.image; } catch { return false; }
+      try { const evidence = JSON.parse(await readFile(join(c.stagingDirectory, `staging-${candidate.runId}.json`), 'utf8')), ledger = JSON.parse(await readFile(join(c.stagingDirectory, 'ledger.json'), 'utf8')); return evidence.version === 1 && evidence.paymentMode === 'sandbox' && evidence.runId === candidate.runId && evidence.digest === candidate.digest && evidence.sequence === candidate.sequence && ledger.phase === 'committed' && ledger.sequence === candidate.sequence && ledger.current === candidate.image; } catch { return false; }
     }
   };
 }

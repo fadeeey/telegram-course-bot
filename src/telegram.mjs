@@ -458,7 +458,8 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
     username, previewId: demoId, previewMethod: process.env.PAYKEEPER_DEMO_PREVIEW_METHOD });
   const privateNamespace = privateSandboxNamespace({ paymentMode: process.env.LEARNING_PAYMENT_MODE, courseMode: process.env.TELEGRAM_COURSE_MODE || "off", previewId: demoId, previewMethod: process.env.PAYKEEPER_DEMO_PREVIEW_METHOD, terminalMode: process.env.PAYKEEPER_TERMINAL_MODE, terminal: process.env.PAYKEEPER_TERMINAL_URL, login: process.env.PAYKEEPER_API_LOGIN, password: process.env.PAYKEEPER_API_PASSWORD, confirmed: process.env.PAYKEEPER_SANDBOX_CONFIRMED, pstype: process.env.PAYKEEPER_SANDBOX_PSTYPE });
   const fiscalProfile = sandboxFiscalProfile(process.env.PAYKEEPER_FISCAL_PROFILE, Boolean(privateNamespace));
-  if (process.env.LEARNING_PAYMENT_MODE && !publicNamespace && !privateNamespace) throw new Error("Проверьте режим оплаты.");
+  const simulatedPayment = contract?.environment === "staging" && contract.courseMode === "learning" && contract.paymentMode === "simulated" && process.env.LEARNING_PAYMENT_MODE === "simulated";
+  if (process.env.LEARNING_PAYMENT_MODE && !publicNamespace && !privateNamespace && !simulatedPayment) throw new Error("Проверьте режим оплаты.");
   if (!token || !/^\d+:[A-Za-z0-9_-]+$/.test(token) || !username || !/^[A-Za-z0-9_]+$/.test(username)) {
     throw new Error("Нужны TELEGRAM_BOT_TOKEN и TELEGRAM_BOT_USERNAME в .env.");
   }
@@ -493,7 +494,8 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
   }
   mkdirSync(dirname(stateFile), { recursive: true, mode: 0o700 });
   const stateDir = dirname(stateFile);
-  const learningStateDir = publicNamespace || privateNamespace ? isolatedDirectory(stateDir, publicNamespace || privateNamespace) : stateDir;
+  const isolatedName = publicNamespace || privateNamespace || (simulatedPayment ? "learning-simulated-staging-v1" : undefined);
+  const learningStateDir = isolatedName ? isolatedDirectory(stateDir, isolatedName) : stateDir;
   const navigation = openNavigation(join(learningStateDir, "telegram-navigation.sqlite"), bot.id);
   let courseStore;
   let learningApp;
@@ -512,7 +514,7 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
         payment = { mode: "public-demo", method: "card", terminal: "https://demo.paykeeper.ru", client: paykeeperPublicDemoClient(bot.username) };
         config = { environment: "learning-public-demo" };
         console.log("Изолированное публичное демо PayKeeper включено для всех аккаунтов.");
-      } else if (process.env.LEARNING_PAYMENT_MODE) {
+      } else if (process.env.LEARNING_PAYMENT_MODE && !simulatedPayment) {
         const { paykeeperLearningSandboxClient } = await import("./paykeeper.mjs");
         const terminal = process.env.PAYKEEPER_TERMINAL_URL;
         const client = paykeeperLearningSandboxClient({ terminal, login: process.env.PAYKEEPER_API_LOGIN, password: process.env.PAYKEEPER_API_PASSWORD,
@@ -520,8 +522,9 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
         payment = { mode: "sandbox", method: process.env.PAYKEEPER_SANDBOX_PSTYPE || "", terminal, client, secret: process.env.PAYKEEPER_POST_SECRET, fiscalProfile };
         config = { environment: "learning-sandbox" };
       }
+      if (simulatedPayment) config = { environment: "learning-simulated-staging" };
       learningApp = createLearningApplication(join(learningStateDir, "telegram-learning-" + bot.id + ".sqlite"), {
-        secret, botId: bot.id, username: bot.username, media, adminIds, enabled: process.env.LEARNING_REMINDERS === "1", payment, config,
+        secret, botId: bot.id, username: bot.username, media, adminIds, enabled: process.env.LEARNING_REMINDERS === "1", payment, config, simulatedPayment,
         excludedRecipient: demoId ? Number(demoId) : undefined,
       });
       if (demoId) {

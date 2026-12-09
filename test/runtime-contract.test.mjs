@@ -111,3 +111,17 @@ test('cleanup invokes remaining closures after one rejects', async () => {
   await assert.rejects(cleanupAll([async () => { order.push('worker'); throw Error('private data'); }, () => order.push('listener'), () => order.push('store')]));
   assert.deepEqual(order, ['worker', 'listener', 'store']);
 });
+
+test('simulated learning is opt-in staging only, with no callback or implicit fallback', () => {
+  const f = fixture();
+  try {
+    f.c.courseMode = 'learning'; f.c.paymentMode = 'simulated'; f.save();
+    const env = { ...f.env, TELEGRAM_COURSE_MODE: 'learning', LEARNING_PAYMENT_MODE: 'simulated', COURSE_MEDIA_DIR: f.media };
+    assert.equal(loadContract(env).paymentMode, 'simulated');
+    assert.throws(() => loadContract({ ...env, LEARNING_PAYMENT_MODE: '' }));
+    assert.throws(() => loadContract({ ...env, PAYKEEPER_CALLBACK_LISTEN_HOST: '0.0.0.0' }));
+    assert.throws(() => loadContract({ ...env, PAYKEEPER_API_LOGIN: 'unexpected' }));
+    assert.throws(() => loadContract({ ...env, PAYKEEPER_POST_SECRET: 'unexpected' }));
+    f.c.environment = 'production'; f.save(); assert.throws(() => loadContract(env));
+  } finally { rmSync(f.dir, { recursive: true, force: true }); }
+});

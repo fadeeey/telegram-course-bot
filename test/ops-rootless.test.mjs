@@ -141,3 +141,59 @@ test('backup rejects a stopped or different running release before repository ac
     assert.equal(calls.some(args => args.includes('snapshots')), false);
   }
 });
+
+test('only the protected account-owned staging repository permits a local restic path', async () => {
+  const { checkRootlessRepository } = await import('../tools/ops/rootless-host.mjs');
+  assert.equal(typeof checkRootlessRepository, 'function');
+  const { mkdtemp, mkdir, rm, symlink, chmod } = await import('node:fs/promises');
+  const { homedir } = await import('node:os');
+  const { join } = await import('node:path');
+  const home = await mkdtemp(join(homedir(), '.restic-guard-'));
+  const repo = join(home, '.local/share/telegram-runtime/restic-staging'), uid = process.getuid();
+  try {
+    await mkdir(repo, { recursive: true, mode: 0o700 }); await chmod(repo, 0o700);
+    assert.equal(await checkRootlessRepository(repo, { environment: 'staging', home, uid }), true);
+    await assert.rejects(checkRootlessRepository(repo, { environment: 'production', home, uid }));
+    await assert.rejects(checkRootlessRepository(join(home, 'elsewhere'), { environment: 'staging', home, uid }));
+    assert.equal(await checkRootlessRepository('sftp:backup:/verified', { environment: 'production', home, uid }), true);
+    await chmod(repo, 0o755); await assert.rejects(checkRootlessRepository(repo, { environment: 'staging', home, uid })); await chmod(repo, 0o700);
+    await assert.rejects(checkRootlessRepository(repo, { environment: 'staging', home, uid: uid + 1 }));
+    await rm(repo, { recursive: true }); await symlink(home, repo);
+    await assert.rejects(checkRootlessRepository(repo, { environment: 'staging', home, uid }));
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
+
+test('simulated staging evidence cannot authorize production promotion', async () => {
+  const { createRootlessPort } = await import('../tools/ops/rootless-host.mjs');
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'evidence-mode-'));
+  const candidate = { runId: 321, digest: 'sha256:' + 'a'.repeat(64), sequence: 4, image: 'ghcr.io/a/b@sha256:' + 'a'.repeat(64) };
+  try {
+    const port = createRootlessPort({ config: { directory: dir, stagingDirectory: dir }, environment: 'staging', uid: 1000, home: '/home/test' });
+    await writeFile(join(dir, 'ledger.json'), JSON.stringify({ phase: 'committed', sequence: candidate.sequence, current: candidate.image }));
+    await port.recordStagingEvidence(candidate, 'simulated');
+    await assert.rejects(import('node:fs/promises').then(fs => fs.stat(join(dir, 'staging-321.json'))), { code: 'ENOENT' });
+    assert.equal(await port.verifyStagingEvidence(candidate), false);
+    await port.recordStagingEvidence(candidate, 'sandbox');
+    assert.equal(await port.verifyStagingEvidence(candidate), true);
+    await rm(join(dir, 'staging-321.json'));
+    await writeFile(join(dir, 'staging-321.json'), JSON.stringify({ version: 1, runId: candidate.runId, digest: candidate.digest, sequence: candidate.sequence }));
+    assert.equal(await port.verifyStagingEvidence(candidate), false);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('volume preflight returns the mode attested by its offline helper', async () => {
+  const { createRootlessPort } = await import('../tools/ops/rootless-host.mjs');
+  const id = 'a'.repeat(64), calls = [];
+  const port = createRootlessPort({ config: { helperImage: 'fixed' }, environment: 'staging', uid: 1000, home: '/home/test', run: async (_exe, args) => {
+    calls.push(args);
+    if (args.includes('create')) return { stdout: id };
+    if (args.includes('start')) return { stdout: JSON.stringify({ paymentMode: 'simulated' }) };
+    if (args.includes('inspect')) return { stdout: JSON.stringify({ Status: 'exited', ExitCode: 0, OOMKilled: false }) };
+    return { stdout: '' };
+  } });
+  assert.deepEqual(await port.volumePreflight({ image: 'image', registry: 'registry', environment: 'staging' }), { paymentMode: 'simulated' });
+  assert.ok(calls[0].includes('--network')); assert.ok(calls[0].includes('--read-only'));
+});

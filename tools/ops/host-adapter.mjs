@@ -4,7 +4,7 @@ import { snapshot, verifySnapshot } from './snapshot.mjs';
 
 // port is a trusted host implementation, never a command or path from a release or SSH.
 export function createHostAdapter({ config, token, port, fetchImpl, extract, preflightImpl = preflight, snapshotImpl = snapshot, verifySnapshotImpl = verifySnapshot }) {
-  let candidate;
+  let candidate, preflightMode;
   async function makeBackup(c) {
     const destination = await port.allocateSnapshot(c);
     await snapshotImpl({ source: config.stateDir, destination });
@@ -20,7 +20,10 @@ export function createHostAdapter({ config, token, port, fetchImpl, extract, pre
     },
     async verifyStaging(c) { return await port.verifyStagingEvidence(c) === true; },
     async preflight(c, environment) {
-      await preflightImpl({ image: c.image, registry: config.imageRepository, contractFile: config.contractFile, contentDir: config.contentDir, environment });
+      preflightMode = undefined;
+      const verified = await preflightImpl({ image: c.image, registry: config.imageRepository, contractFile: config.contractFile, contentDir: config.contentDir, environment });
+      if (!['sandbox', 'simulated'].includes(verified?.paymentMode) || (environment === 'production' && verified.paymentMode !== 'sandbox')) throw Error('unapproved preflight payment mode');
+      preflightMode = verified.paymentMode;
       if (await port.pullAndCheckSpace(c) !== true) throw Error('pull or disk preflight failed');
     },
     async stopAllAndConfirm(c) { return await port.stopAllAndConfirm(c) === true; },
@@ -35,6 +38,6 @@ export function createHostAdapter({ config, token, port, fetchImpl, extract, pre
     },
     async checkSchemaWithoutWrite(c) { return await port.checkSchemaWithoutWrite(c) === true; },
     async startAndSmoke(c) { return await port.startAndSmoke(c) === true; },
-    async recordStagingEvidence(c) { return await port.recordStagingEvidence(c) === true; }
+    async recordStagingEvidence(c) { return await port.recordStagingEvidence(c, preflightMode) === true; }
   };
 }

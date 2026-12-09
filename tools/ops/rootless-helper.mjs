@@ -5,7 +5,7 @@ import { snapshot } from './snapshot.mjs';
 const [operation, ...args] = process.argv.slice(2);
 try {
   if (operation === 'preflight' && args.length === 3) {
-    await preflight({ image: args[0], registry: args[1], environment: args[2], contractFile: '/secrets/deploy-contract.json', contentDir: '/content' });
+    console.log(JSON.stringify(await preflight({ image: args[0], registry: args[1], environment: args[2], contractFile: '/secrets/deploy-contract.json', contentDir: '/content' })));
   } else if (operation === 'snapshot' && args.length === 0) {
     await snapshot({ source: '/state', destination: '/tmp/snapshot' });
   } else throw Error('invalid helper operation');

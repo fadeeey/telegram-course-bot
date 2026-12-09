@@ -6,11 +6,18 @@ import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { run } from '../src/telegram.mjs';
 
-test('synthetic learning run retries 429 and grants mock access via observed menu callbacks', { timeout: 10000 }, async () => {
+async function exerciseMockLearning(staging) {
   const dir = mkdtempSync(join(tmpdir(), 'learning-runtime-')), media = join(dir, 'media'); mkdirSync(media);
   for (let i = 1; i <= 6; i++) copyFileSync(new URL('../assets/paid.mp4', import.meta.url), join(media, `lesson-${i}.mp4`));
   const old = { ...process.env }; for (const key of Object.keys(process.env)) if (/^(TELEGRAM_|LEARNING_|PAYKEEPER_|COURSE_)/.test(key)) delete process.env[key];
   Object.assign(process.env, { TELEGRAM_BOT_TOKEN: '123456:synthetic_test_token', TELEGRAM_BOT_USERNAME: 'synthetic_bot', TELEGRAM_COURSE_MODE: 'learning', TELEGRAM_STATE_FILE: join(dir, 'offset.json'), COURSE_MEDIA_DIR: media, LEARNING_SECRET: 'a'.repeat(64) });
+  if (staging) {
+    const { createHash } = await import('node:crypto'); const { writeFileSync } = await import('node:fs');
+    const content = Array.from({ length: 6 }, (_, i) => { const path = `lesson-${i + 1}.mp4`; return { path, sha256: createHash('sha256').update(readFileSync(join(media, path))).digest('hex') }; });
+    const contract = { version: 1, environment: 'staging', bot: { id: 123456, username: 'synthetic_bot' }, courseMode: 'learning', paymentMode: 'simulated', stateDir: dir, contentRoot: media, content };
+    const file = join(dir, 'contract.json'); writeFileSync(file, JSON.stringify(contract));
+    Object.assign(process.env, { TELEGRAM_DEPLOY_CONTRACT: file, LEARNING_PAYMENT_MODE: 'simulated' });
+  }
   const controller = new AbortController(), requests = [], fields = [], expected = ['buy', 'payment-options', 'checkout', /^buy-role:.*:parent$/, /^pay-parent:/];
   let poll = 0, update = 0, messageId = 0, buttons = [], answers = 0;
   const waitFor = async (condition) => { const end = Date.now() + 3000; while (!condition()) { if (Date.now() > end) throw new Error("synthetic interaction timed out"); await new Promise(resolve => setTimeout(resolve, 5)); } };
@@ -42,11 +49,15 @@ test('synthetic learning run retries 429 and grants mock access via observed men
   try {
     await run(controller.signal, { request });
     assert.equal(poll, 9); assert.equal(JSON.parse(readFileSync(join(dir, 'offset.json'))).offset, 8);
-    const db = new DatabaseSync(join(dir, 'telegram-learning-123456.sqlite'), { readOnly: true });
+    const db = new DatabaseSync(join(dir, ...(staging ? ['learning-simulated-staging-v1'] : []), 'telegram-learning-123456.sqlite'), { readOnly: true });
     try { assert.equal(db.prepare('SELECT count(*) n FROM payments').get().n, 1); assert.equal(db.prepare('SELECT count(*) n FROM enrollments').get().n, 1); } finally { db.close(); }
     assert.ok(fields.some(f => typeof f.text === 'string' && /курс|доступ/i.test(f.text)));
+    if (staging) assert.ok(fields.some(f => typeof f.text === 'string' && /Тестовая оплата: списания не было/.test(f.text)));
   } finally { for (const key of Object.keys(process.env)) delete process.env[key]; Object.assign(process.env, old); rmSync(dir, { recursive: true, force: true }); }
-});
+}
+
+test('synthetic learning run retries 429 and grants mock access via observed menu callbacks', { timeout: 10000 }, () => exerciseMockLearning(false));
+test('explicit staging simulated contract completes mock checkout without PayKeeper calls', { timeout: 10000 }, () => exerciseMockLearning(true));
 
 test('normal entrypoint accepts fiscal profile only for confirmed private sandbox', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'fiscal-runtime-')), media = join(dir, 'media'); mkdirSync(media);
@@ -65,4 +76,15 @@ test('normal entrypoint accepts fiscal profile only for confirmed private sandbo
     process.env.LEARNING_PAYMENT_MODE = ''; await assert.rejects(run(new AbortController().signal, { request }), /фискального профиля/);
     process.env.LEARNING_PAYMENT_MODE = 'sandbox'; process.env.PAYKEEPER_FISCAL_PROFILE = 'unsupported'; await assert.rejects(run(new AbortController().signal, { request }), /фискального профиля/);
   } finally { for (const key of Object.keys(process.env)) delete process.env[key]; Object.assign(process.env, old); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('simulated payment cannot start without the explicit staging contract', async () => {
+  const old = { ...process.env };
+  try {
+    for (const key of Object.keys(process.env)) if (/^(TELEGRAM_|LEARNING_|PAYKEEPER_|COURSE_)/.test(key)) delete process.env[key];
+    Object.assign(process.env, { TELEGRAM_BOT_TOKEN: '123456:synthetic_test_token', TELEGRAM_BOT_USERNAME: 'synthetic_bot', TELEGRAM_COURSE_MODE: 'learning', LEARNING_PAYMENT_MODE: 'simulated' });
+    let contacted = false;
+    await assert.rejects(run(new AbortController().signal, { request: async () => { contacted = true; throw Error('unexpected network'); } }), /режим оплаты/);
+    assert.equal(contacted, false);
+  } finally { for (const key of Object.keys(process.env)) delete process.env[key]; Object.assign(process.env, old); }
 });

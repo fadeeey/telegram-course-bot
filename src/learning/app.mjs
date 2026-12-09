@@ -12,7 +12,7 @@ import { learningPaykeeper } from "./paykeeper.mjs";
 import { screen, button, menu, course } from "./ui.mjs";
 
 export function createLearningApplication(path, {
-  secret, botId, username, media, adminIds = new Set(), enabled = false, now, config, payment, excludedRecipient,
+  secret, botId, username, media, adminIds = new Set(), enabled = false, now, config, payment, excludedRecipient, simulatedPayment = false,
 } = {}) {
   const store = openLearningStore(path, { secret, now, config });
   try {
@@ -39,7 +39,7 @@ export function createLearningApplication(path, {
     }) : undefined;
     const dialog = createLearningDialog(store, {
       botId, media, handlers: [support.handle, family.handle, profiles.handle, blocks.handle, reminders.handle, audience.handle],
-      onPurchase, onPaymentRequest: (id, orderId, role, contact) => payments?.reserve(id, orderId, role, contact),
+      onPurchase, simulatedPayment, onPaymentRequest: (id, orderId, role, contact) => payments?.reserve(id, orderId, role, contact),
       needsPaymentContact: orderId => payment?.fiscalProfile === "service_full_no_vat" && !store.one("SELECT 1 FROM learning_provider_invoices WHERE order_id=?", orderId), isFamilyGuest: family.hasInviteHistory, marketingEnabled: enabled, externalPayments: Boolean(payments),
       access: family.access,
     });
@@ -65,7 +65,11 @@ export function createLearningApplication(path, {
         ready && [{ text: "Перейти к оплате", url: invoice.url }],
         showCheck && [button("Проверить оплату", "provider-" + role + ":" + orderId)],
         [button("Назад", "order-view:" + orderId)], [menu]);
-    } : dialog;
+    } : (...args) => {
+      const result = dialog(...args);
+      if (simulatedPayment && result?.text && /^(?:pay-(?:parent|athlete):|purchase-complete)/.test(args[1])) result.text = "Тестовая оплата: списания не было.\n\n" + result.text;
+      return result;
+    };
     const handle = (id, action, input, context) => {
       const deepBlock = /^deep-block:([A-Za-z0-9_-]{1,55})$/.exec(action);
       const token = deepBlock && /^h_([a-f0-9]{32})$/.exec(deepBlock[1]);
@@ -94,7 +98,7 @@ export function createLearningApplication(path, {
               const order = store.one("SELECT * FROM orders WHERE id=? AND buyer_id=? AND status='paid'", job.data.order_id, job.recipient);
               const access = family.access(job.recipient);
               if (!order || !access || access.order_id !== order.id || access.role === "locked") return;
-              return { text: "Доступ к курсу открыт", reply_markup: username && { inline_keyboard: [[{ text: "Открыть курс", url: "https://t.me/" + username + "?start=go_course" }]] } };
+              return { text: simulatedPayment ? "Тестовая оплата: списания не было. Доступ к курсу открыт." : "Доступ к курсу открыт", reply_markup: username && { inline_keyboard: [[{ text: "Открыть курс", url: "https://t.me/" + username + "?start=go_course" }]] } };
             }
             if (job.kind === "reply") {
               const reply = support.preparation(job);

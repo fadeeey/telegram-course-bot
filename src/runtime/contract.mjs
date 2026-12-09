@@ -13,9 +13,10 @@ export function loadContract(env = process.env) {
   }
   let c;
   try { c = JSON.parse(readFileSync(env.TELEGRAM_DEPLOY_CONTRACT, 'utf8')); } catch { fail(); }
-  if (c.version !== 1 || !['staging', 'production'].includes(c.environment) || !Number.isSafeInteger(c.bot?.id) || c.bot.id <= 0 || !/^[A-Za-z0-9_]{5,32}$/.test(c.bot.username ?? '') || !['off', 'demo', 'preview', 'sandbox', 'learning'].includes(c.courseMode) || !['none', 'public-demo', 'sandbox'].includes(c.paymentMode)) fail();
+  if (c.version !== 1 || !['staging', 'production'].includes(c.environment) || !Number.isSafeInteger(c.bot?.id) || c.bot.id <= 0 || !/^[A-Za-z0-9_]{5,32}$/.test(c.bot.username ?? '') || !['off', 'demo', 'preview', 'sandbox', 'learning'].includes(c.courseMode) || !['none', 'public-demo', 'sandbox', 'simulated'].includes(c.paymentMode)) fail();
   if (c.environment === 'production' && (c.courseMode !== 'learning' || c.paymentMode !== 'sandbox')) fail();
   if (c.courseMode === 'learning' && c.paymentMode === 'none') fail();
+  if (c.paymentMode === 'simulated' && (c.environment !== 'staging' || c.courseMode !== 'learning' || ['PAYKEEPER_TERMINAL_URL', 'PAYKEEPER_API_LOGIN', 'PAYKEEPER_API_PASSWORD', 'PAYKEEPER_POST_SECRET', 'PAYKEEPER_FISCAL_PROFILE', 'PAYKEEPER_DEMO_PREVIEW_TELEGRAM_ID', 'PAYKEEPER_DEMO_PREVIEW_METHOD'].some(key => env[key]))) fail();
   if (env.PAYKEEPER_CALLBACK_LISTEN_HOST && (env.PAYKEEPER_CALLBACK_LISTEN_HOST !== '0.0.0.0' || c.paymentMode !== 'sandbox')) fail();
   if ((env.TELEGRAM_COURSE_MODE || 'off') !== c.courseMode || (env.LEARNING_PAYMENT_MODE || 'none') !== c.paymentMode || env.TELEGRAM_BOT_USERNAME?.replace(/^@/, '').toLowerCase() !== c.bot.username.toLowerCase()) fail();
   if (env.TELEGRAM_LOCAL_API === '1' || env.COURSE_USE_FIXTURES === '1') fail();
