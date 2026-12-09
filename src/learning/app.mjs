@@ -33,35 +33,38 @@ export function createLearningApplication(path, {
       audience.cancelCampaign(id);
       outbox.enqueue({ key: `payment-open:${member.order_id}`, recipient: id, kind: "payment", data: { order_id: member.order_id } });
     };
-    const payments = payment ? learningPaykeeper(store, payment, { onPurchase }) : undefined;
+    const payments = payment ? learningPaykeeper(store, payment, { onPurchase,
+      onInvoice: (id, orderId) => outbox.enqueue({ key: `payment-invoice:${orderId}`, recipient: id, kind: "payment-invoice", data: { order_id: orderId } }),
+      onReceipt: (id, orderId) => outbox.enqueue({ key: `payment-receipt:${orderId}`, recipient: id, kind: "payment-receipt", data: { order_id: orderId } }),
+    }) : undefined;
     const dialog = createLearningDialog(store, {
       botId, media, handlers: [support.handle, family.handle, profiles.handle, blocks.handle, reminders.handle, audience.handle],
-      onPurchase, isFamilyGuest: family.hasInviteHistory, marketingEnabled: enabled, externalPayments: Boolean(payments),
+      onPurchase, onPaymentRequest: (id, orderId, role, contact) => payments?.reserve(id, orderId, role, contact),
+      needsPaymentContact: orderId => payment?.fiscalProfile === "service_full_no_vat" && !store.one("SELECT 1 FROM learning_provider_invoices WHERE order_id=?", orderId), isFamilyGuest: family.hasInviteHistory, marketingEnabled: enabled, externalPayments: Boolean(payments),
       access: family.access,
     });
-    const handlePayment = payments ? async (...args) => {
+    let wakePayment = () => {};
+    const handlePayment = payments ? (...args) => {
+      if (["demo-preview", "public-demo", "sandbox"].includes(payment.mode) && args[1] === "start" && args[2] === "payment") args[1] = "course";
       if (args[1] === "course") {
         const paid = store.one("SELECT id FROM orders WHERE buyer_id=? AND status='paid'", args[0]);
-        if (paid) { try { await payments.refresh(args[0], paid.id); } catch { /* keep existing access until provider confirms otherwise */ } }
-      }
-      if (["demo-preview", "public-demo", "sandbox"].includes(payment.mode) && args[1] === "start" && args[2] === "payment") {
-        const pending = store.one("SELECT id FROM orders WHERE buyer_id=? AND status='pending' ORDER BY expires_at DESC LIMIT 1", args[0]);
-        if (pending) { try { await payments.refresh(args[0], pending.id); } catch {} }
-        args[1] = "course";
+        if (paid) return payments.refresh(args[0], paid.id).catch(() => {}).then(() => dialog(...args));
       }
       const result = dialog(...args);
       if (!result?.paymentRequest) return result;
-      try {
-        await payments.refresh(result.paymentRequest.owner, result.paymentRequest.orderId);
-        if (store.one("SELECT status FROM orders WHERE id=?", result.paymentRequest.orderId)?.status === "paid") {
-          return purchaseCompleteScreen(store, store.one("SELECT * FROM enrollments WHERE order_id=?", result.paymentRequest.orderId));
-        }
-        const { url } = await payments.issue(result.paymentRequest.owner, result.paymentRequest.orderId, result.paymentRequest.role);
-        return screen(url ? (payment.mode === "demo-preview" ? (payment.method === "card" ? "Тестовая карта PayKeeper, 10 ₽ условно. На шлюзе используйте заполненные тестовые данные, пройдите капчу и завершите оплату. После подтверждения бот пришлёт уведомление и откроет курс." : "Тестовый СБП, 10 ₽ условно. На шлюзе пройдите капчу и завершите оплату. После подтверждения бот откроет курс.") : "Счёт готов. После подтверждения оплаты бот пришлёт сообщение и откроет курс.") : "Счёт проверяется. Попробуйте открыть его позже.",
-          url && [{ text: "Перейти к оплате", url }], [button("Проверить статус", "provider-" + result.paymentRequest.role + ":" + result.paymentRequest.orderId)], [button("Назад", "order-view:" + result.paymentRequest.orderId)], [menu]);
-      } catch {
-        return screen("Платёж временно недоступен. Попробуйте позже.", [menu]);
+      const { orderId, role } = result.paymentRequest;
+      const invoice = store.one("SELECT * FROM learning_provider_invoices WHERE order_id=?", orderId);
+      wakePayment();
+      const order = store.one("SELECT * FROM orders WHERE id=? AND buyer_id=?", orderId, result.paymentRequest.owner);
+      if (!invoice || !order || order.status !== 'pending' || order.expires_at <= store.now() || invoice.owner_id !== order.buyer_id || invoice.order_id !== order.id || invoice.amount !== order.amount || invoice.currency !== 'RUB' || invoice.buyer_role !== order.buyer_role || invoice.buyer_role !== role) {
+        return screen("Вариант оплаты изменился. Отмените этот заказ и создайте новый счёт.", [button("Отменить заказ", "void:" + orderId)], [menu]);
       }
+      const ready = invoice.invoice && invoice.expires_at > store.now();
+      const showCheck = invoice && (invoice.issue_error || store.now() - invoice.created_at >= 90_000);
+      return screen(ready ? (payment.mode === "demo-preview" ? (payment.method === "card" ? "Тестовая карта PayKeeper, 10 ₽ условно. На шлюзе используйте заполненные тестовые данные, пройдите капчу и завершите оплату. После подтверждения бот пришлёт уведомление и откроет курс." : "Тестовый СБП, 10 ₽ условно. На шлюзе пройдите капчу и завершите оплату. После подтверждения бот откроет курс.") : "Счёт готов. После подтверждения оплаты бот пришлёт сообщение и откроет курс.") : (invoice?.issue_error && invoice.issue_attempted ? "Статус счёта уточняется. Если ссылка не появится, обратитесь в поддержку: повторное создание не выполняется." : "Счёт готовится и проверяется. Бот пришлёт ссылку, когда она будет готова."),
+        ready && [{ text: "Перейти к оплате", url: invoice.url }],
+        showCheck && [button("Проверить оплату", "provider-" + role + ":" + orderId)],
+        [button("Назад", "order-view:" + orderId)], [menu]);
     } : dialog;
     const handle = (id, action, input, context) => {
       const deepBlock = /^deep-block:([A-Za-z0-9_-]{1,55})$/.exec(action);
@@ -77,6 +80,16 @@ export function createLearningApplication(path, {
     };
 
     function prepareNotice(job) {
+            if (job.kind === "payment-receipt") {
+              const receipt = store.one("SELECT i.receipt_url FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id WHERE i.order_id=? AND i.owner_id=? AND i.receipt_url IS NOT NULL AND o.status='paid'", job.data.order_id, job.recipient);
+              if (!receipt) return;
+              return { text: "Чек об оплате готов.", reply_markup: { inline_keyboard: [[{ text: "Открыть чек", url: receipt.receipt_url }]] } };
+            }
+            if (job.kind === "payment-invoice") {
+              const invoice = store.one("SELECT i.* FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id WHERE i.order_id=? AND i.owner_id=? AND i.invoice IS NOT NULL AND i.expires_at>? AND o.expires_at>? AND o.status='pending' AND o.buyer_id=i.owner_id AND o.amount=i.amount AND i.currency='RUB' AND o.buyer_role=i.buyer_role", job.data.order_id, job.recipient, store.now(), store.now());
+              if (!invoice) return;
+              return { text: "Счёт готов. После оплаты бот откроет курс.", reply_markup: { inline_keyboard: [[{ text: "Перейти к оплате", url: invoice.url }]] } };
+            }
             if (job.kind === "payment") {
               const order = store.one("SELECT * FROM orders WHERE id=? AND buyer_id=? AND status='paid'", job.data.order_id, job.recipient);
               const access = family.access(job.recipient);
@@ -92,27 +105,27 @@ export function createLearningApplication(path, {
     }
 
     function startWorker(call, interval = 30_000) {
-      let running;
+      let running, paymentRunning, stopped = false, paymentWake = false;
       const tick = () => {
-        if (running) return;
+        if (stopped || running) return;
         running = Promise.resolve().then(async () => {
-          store.expire();
-          outbox.purgeUpdates();
-          reminders.plan();
+          store.expire(); outbox.purgeUpdates(); reminders.plan();
           await outbox.tick(call, prepareNotice);
-          if (payments) {
-            try { await payments.reconcile(); } catch { console.warn("Не удалось проверить счета курса."); }
-            await outbox.tick(call, prepareNotice);
-          }
         }).catch(() => console.warn("Не удалось обработать очередь курса."))
           .finally(() => { running = undefined; });
       };
-      const timer = setInterval(tick, interval).unref();
-      tick();
-      return async () => {
-        clearInterval(timer);
-        await running;
+      const paymentTick = () => {
+        if (stopped || !payments) return;
+        if (paymentRunning) { paymentWake = true; return; }
+        paymentWake = false;
+        paymentRunning = Promise.resolve().then(() => payments.reconcile())
+          .catch(() => console.warn("Не удалось проверить счета курса."))
+          .finally(() => { paymentRunning = undefined; if (!stopped) { tick(); if (paymentWake) paymentTick(); } });
       };
+      wakePayment = paymentTick;
+      const timer = setInterval(() => { tick(); paymentTick(); }, interval).unref();
+      tick(); paymentTick();
+      return async () => { stopped = true; wakePayment = () => {}; clearInterval(timer); await Promise.all([running, paymentRunning]); };
     }
     return { handle, payments, startWorker, prepareNotice, store, family, profiles, blocks, outbox, reminders, support, audience, close: store.close };
   } catch (error) {

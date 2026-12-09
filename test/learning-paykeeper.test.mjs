@@ -28,6 +28,8 @@ function snapshot(invoice, status = 'success', refund = '0.00') {
 async function prepare(app, id = 10) {
   await app.handle(id, 'start'); await app.handle(id, 'checkout');
   const order = app.store.pendingOrder(id); await app.handle(id, 'buy-role:' + order.id + ':parent');
+  await app.handle(id, 'provider-parent:' + order.id);
+  await app.payments.reconcile();
   const result = await app.handle(id, 'provider-parent:' + order.id);
   return { order, result, invoice: app.store.one('SELECT * FROM learning_provider_invoices WHERE order_id=?', order.id) };
 }
@@ -72,6 +74,7 @@ test('checking a paid invoice offers the same course, family and optional schedu
     const { order, invoice } = await prepare(app);
     setPayment(snapshot(invoice));
     if (notifyFirst) await app.payments.notify(notice(invoice));
+    if (!notifyFirst) await app.payments.refresh(10, order.id);
     const result = await app.handle(10, 'provider-parent:' + order.id);
     const buttons = result.reply_markup.inline_keyboard.flat();
     assert.ok(buttons.some(b => b.callback_data === 'course' && b.text === 'Начать на этом аккаунте'));
@@ -92,6 +95,9 @@ test('uncertain invoice issuance recovers by reference without a second creation
   await app.handle(20, 'start'); await app.handle(20, 'checkout'); const order = app.store.pendingOrder(20);
   await app.handle(20, 'buy-role:' + order.id + ':parent');
   const first = await app.handle(20, 'provider-parent:' + order.id); assert.match(first.text, /проверяется/);
+  await app.payments.reconcile();
+  app.store.run('UPDATE learning_provider_invoices SET issue_due_at=0 WHERE order_id=?', order.id);
+  await app.payments.reconcile();
   const second = await app.handle(20, 'provider-parent:' + order.id); assert.equal(second.reply_markup.inline_keyboard[0][0].url, 'https://sandbox.example/bill/88');
   assert.equal(creates, 1); app.close();
 });
@@ -126,6 +132,7 @@ test('worker confirms payment and sends access without a click; cooldown survive
   const { order, invoice, result } = await prepare(app);
   assert.equal(result.reply_markup.inline_keyboard[0][0].text, 'Перейти к оплате');
   assert.match(result.text, /бот пришлёт сообщение и откроет курс/);
+  clock += 60_000;
   let calls = 0; const original = client.invoice; client.invoice = async (...args) => { calls++; return original(...args); };
   setPayment(snapshot(invoice, 'created')); await app.payments.reconcile();
   assert.equal(app.store.one('SELECT status FROM orders WHERE id=?', order.id).status, 'pending');
@@ -134,7 +141,7 @@ test('worker confirms payment and sends access without a click; cooldown survive
   calls = 0; const afterRestart = client.invoice; client.invoice = async (...args) => { calls++; return afterRestart(...args); };
   await app.payments.reconcile(); assert.equal(calls, 0); clock += 60_000;
   let sent; const delivered = new Promise(resolve => { sent = resolve; });
-  const stop = app.startWorker(async (method, body) => { sent({ method, body }); return { message_id: 1 }; });
+  const stop = app.startWorker(async (method, body) => { if (/Доступ к курсу открыт/.test(body.text)) sent({ method, body }); return { message_id: 1 }; });
   const message = await delivered; await stop();
   assert.equal(message.method, 'sendMessage'); assert.equal(message.body.chat_id, 10); assert.match(message.body.text, /Доступ к курсу открыт/);
   await app.payments.reconcile(); await app.payments.notify(notice(invoice));
@@ -155,6 +162,7 @@ test('poll skips inactive orders and roles, rejects refunds and continues after 
       if (invoice.order_id === c.order.id) throw new Error('offline');
       return { id, orderid: invoice.ref, clientid: invoice.client, pay_amount: (invoice.amount / 100).toFixed(2), paymentid: '55' };
     };
+    app.store.run('UPDATE learning_provider_invoices SET next_check_at=0');
     setPayment(snapshot(d.invoice, 'partially_refunded', '1.00')); await app.payments.reconcile();
     assert.deepEqual(new Set(queried), new Set([c.order.id, d.order.id]));
     assert.equal(app.store.one('SELECT count(*) n FROM enrollments').n, 0);
@@ -166,4 +174,155 @@ test('poll-only configuration rejects unsigned webhook notices', async () => {
   const client = { }; const app = createLearningApplication(':memory:', { secret: 'local', botId: 1,
     payment: { mode: 'sandbox', terminal: 'https://sandbox.example/', client } });
   try { await assert.rejects(app.payments.notify(new URLSearchParams()), { status: 403 }); } finally { app.close(); }
+});
+
+test('payment screen persists a request without waiting for a stalled provider', async () => {
+  const { app, client } = setup(':memory:');
+  let started = 0;
+  client.createInvoice = async () => { started++; return new Promise(() => {}); };
+  try {
+    await app.handle(60, 'start'); await app.handle(60, 'checkout');
+    const order = app.store.pendingOrder(60);
+    await app.handle(60, 'buy-role:' + order.id + ':parent');
+    const result = await Promise.race([Promise.resolve(app.handle(60, 'provider-parent:' + order.id)), new Promise(resolve => setTimeout(() => resolve(null), 40))]);
+    assert.ok(result, 'screen must not wait for provider');
+    assert.match(result.text, /проверяется|готовится/i);
+    assert.equal(started, 0);
+    assert.ok(app.store.one('SELECT ref FROM learning_provider_invoices WHERE order_id=?', order.id));
+  } finally { app.close(); }
+});
+
+test('reserved invoice survives restart and worker sends link without repeating ambiguous POST', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'payment-queue-')); const path = join(dir, 'db');
+  let now = 1000000, calls = 0, sent;
+  let instance = setup(path, () => now);
+  try {
+    instance.client.createInvoice = async v => { calls++; sent = v; throw new Error('ambiguous'); };
+    await instance.app.handle(71, 'start'); await instance.app.handle(71, 'checkout');
+    const order = instance.app.store.pendingOrder(71); await instance.app.handle(71, 'buy-role:' + order.id + ':parent');
+    await instance.app.handle(71, 'provider-parent:' + order.id, undefined, { updateId: 701 });
+    await instance.app.payments.reconcile(); assert.equal(calls, 1);
+    instance.app.close(); instance = setup(path, () => now);
+    instance.client.createInvoice = async () => { calls++; throw Error('duplicate'); };
+    instance.client.findInvoices = async () => [{ id: '88', orderid: sent.ref, clientid: sent.client, pay_amount: (sent.amount / 100).toFixed(2) }];
+    now += 60_001;
+    await instance.app.payments.reconcile();
+    const row = instance.app.store.one('SELECT * FROM learning_provider_invoices WHERE order_id=?', order.id);
+    assert.equal(row.invoice, '88'); assert.equal(calls, 1);
+    const deliveries = [];
+    await instance.app.outbox.tick(async (_, body) => { deliveries.push(body); return { message_id: 1 }; }, instance.app.prepareNotice);
+    assert.equal(deliveries.length, 1); assert.equal(deliveries[0].chat_id, 71); assert.equal(deliveries[0].reply_markup.inline_keyboard[0][0].url, 'https://sandbox.example/bill/88');
+  } finally { instance.app.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('opt-in fiscal checkout accepts one contact and deletes it after invoice request', async () => {
+  let received;
+  const client = { createInvoice: async invoice => { received = invoice; return { id: '90', url: 'https://sandbox.example/bill/90' }; }, invoice: async () => ({}), findInvoices: async () => [] };
+  const app = createLearningApplication(':memory:', { secret: 'local', botId: 1, now: () => 1000000, payment: { mode: 'sandbox', terminal: 'https://sandbox.example/', client, fiscalProfile: 'service_full_no_vat' } });
+  try {
+    await app.handle(80, 'start'); await app.handle(80, 'checkout'); const order = app.store.pendingOrder(80);
+    await app.handle(80, 'buy-role:' + order.id + ':parent');
+    const prompt = await app.handle(80, 'provider-parent:' + order.id); assert.match(prompt.text, /почт|телефон/i);
+    assert.match((await app.handle(80, 'input', 'bad')).text, /почт|телефон/i);
+    const pending = await app.handle(80, 'input', 'person@example.test'); assert.match(pending.text, /готовится|проверяется/i);
+    await app.payments.reconcile(); assert.equal(received.email, 'person@example.test');
+    assert.equal(app.store.one('SELECT count(*) n FROM learning_provider_contacts').n, 0);
+  } finally { app.close(); }
+});
+
+test('payment opens access while receipt is pending and queues verified receipt separately', async () => {
+  let value, ready = false, now = 1000000;
+  const client = { createInvoice: async invoice => { value = invoice; return { id: '90', url: 'https://sandbox.example/bill/90' }; }, invoice: async () => ({ id: '90', orderid: value.ref, clientid: value.client, pay_amount: (value.amount / 100).toFixed(2), paymentid: '55' }), payment: async () => ({ id: '55', orderid: value.ref, clientid: value.client, pay_amount: (value.amount / 100).toFixed(2), status: 'success', refund_amount: '0.00' }), receipt: async () => ready ? 'https://sandbox.example/receipt/Safe_1/?rc_id=77' : undefined };
+  const app = createLearningApplication(':memory:', { secret: 'local', botId: 1, now: () => now, payment: { mode: 'sandbox', terminal: 'https://sandbox.example/', client, fiscalProfile: 'service_full_no_vat' } });
+  try {
+    await app.handle(81, 'start'); await app.handle(81, 'checkout'); const order = app.store.pendingOrder(81);
+    await app.handle(81, 'buy-role:' + order.id + ':parent'); await app.handle(81, 'provider-parent:' + order.id); await app.handle(81, 'input', 'x@example.test');
+    await app.payments.reconcile(); assert.equal(app.store.one('SELECT status FROM orders WHERE id=?', order.id).status, 'paid');
+    assert.equal(app.store.one("SELECT count(*) n FROM outbox WHERE kind='payment-receipt'").n, 0);
+    now += 60_001; ready = true; await app.payments.reconcile();
+    assert.equal(app.store.one("SELECT count(*) n FROM outbox WHERE kind='payment-receipt'").n, 1);
+    const output = []; await app.outbox.tick(async (_, body) => { output.push(body); return { message_id: 1 }; }, app.prepareNotice);
+    assert.ok(output.some(x => x.reply_markup?.inline_keyboard?.flat().some(b => b.url === 'https://sandbox.example/receipt/Safe_1/?rc_id=77')));
+  } finally { app.close(); }
+});
+
+test('intent insertion failure rolls back update dedupe so the same update can retry', async () => {
+  const { app } = setup(':memory:');
+  try {
+    await app.handle(91, 'start'); await app.handle(91, 'checkout'); const order = app.store.pendingOrder(91); await app.handle(91, 'buy-role:' + order.id + ':parent');
+    app.store.db.exec("CREATE TRIGGER reject_intent BEFORE INSERT ON learning_provider_invoices BEGIN SELECT RAISE(ABORT,'queue unavailable'); END");
+    assert.throws(() => app.handle(91, 'provider-parent:' + order.id, undefined, { updateId: 920 }));
+    assert.equal(app.store.one('SELECT count(*) n FROM learning_updates WHERE update_id=920').n, 0);
+    app.store.db.exec('DROP TRIGGER reject_intent');
+    assert.match(app.handle(91, 'provider-parent:' + order.id, undefined, { updateId: 920 }).text, /готовится/);
+    assert.equal(app.store.one('SELECT count(*) n FROM learning_provider_invoices WHERE order_id=?', order.id).n, 1);
+  } finally { app.close(); }
+});
+
+test('concurrent callback and poll confirm exactly one enrollment and access notice', async () => {
+  const { app, setPayment } = setup(':memory:');
+  try {
+    const { order, invoice } = await prepare(app, 92); setPayment(snapshot(invoice));
+    app.store.run('UPDATE learning_provider_invoices SET next_check_at=0 WHERE order_id=?', order.id);
+    await Promise.all([app.payments.reconcile(), app.payments.notify(notice(invoice)), app.payments.notify(notice(invoice))]);
+    assert.equal(app.store.one('SELECT count(*) n FROM enrollments WHERE order_id=?', order.id).n, 1);
+    assert.equal(app.store.one('SELECT count(*) n FROM payments WHERE order_id=?', order.id).n, 1);
+    assert.equal(app.store.one('SELECT count(*) n FROM outbox WHERE key=?', 'payment-open:' + order.id).n, 1);
+  } finally { app.close(); }
+});
+
+test('paid reconciliation detects full refund without a manual refresh', async () => {
+  const { app, setPayment } = setup(':memory:');
+  try {
+    const { order, invoice } = await prepare(app, 101); setPayment(snapshot(invoice)); await app.payments.notify(notice(invoice));
+    setPayment(snapshot(invoice, 'refunded', (invoice.amount / 100).toFixed(2)));
+    await app.payments.reconcile();
+    assert.equal(app.store.one('SELECT status FROM orders WHERE id=?', order.id).status, 'refunded');
+    assert.equal(app.family.access(101), undefined);
+  } finally { app.close(); }
+});
+
+test('course access checks paid refund first but preserves access on provider errors', async () => {
+  const { app, client, setPayment } = setup(':memory:');
+  try {
+    const { order, invoice } = await prepare(app, 102); setPayment(snapshot(invoice)); await app.payments.notify(notice(invoice));
+    const original = client.invoice; client.invoice = async () => { throw Error('offline'); };
+    await app.handle(102, 'course'); assert.equal(app.store.one('SELECT status FROM orders WHERE id=?', order.id).status, 'paid'); assert.ok(app.family.access(102));
+    client.invoice = original; setPayment(snapshot(invoice, 'refunded', (invoice.amount / 100).toFixed(2)));
+    await app.handle(102, 'course');
+    assert.equal(app.store.one('SELECT status FROM orders WHERE id=?', order.id).status, 'refunded'); assert.equal(app.family.access(102), undefined);
+  } finally { app.close(); }
+});
+
+test('changed buyer role suppresses old invoice link and permits a fresh order', async () => {
+  const { app } = setup(':memory:');
+  try {
+    const { order, invoice } = await prepare(app, 103); assert.ok(invoice.url);
+    await app.handle(103, 'buy-role:' + order.id + ':athlete');
+    const screen = await app.handle(103, 'provider-athlete:' + order.id);
+    assert.ok(!screen.reply_markup.inline_keyboard.flat().some(b => b.url === invoice.url));
+    const sends = []; await app.outbox.tick(async (_, body) => { sends.push(body); return { message_id: 1 }; }, app.prepareNotice);
+    assert.ok(!sends.some(body => body.reply_markup?.inline_keyboard?.flat().some(b => b.url === invoice.url)));
+    app.store.checkout(103, { cancel: order.id });
+    const fresh = app.store.checkout(103, { buyerRole: 'athlete' });
+    assert.notEqual(fresh.id, order.id);
+    await app.handle(103, 'provider-athlete:' + fresh.id); await app.payments.reconcile();
+    assert.ok(app.store.one('SELECT url FROM learning_provider_invoices WHERE order_id=?', fresh.id).url);
+  } finally { app.close(); }
+});
+
+test('paid reconciliation is bounded, fair across batches and retains its cooldown after restart', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'paid-reconcile-')); const path = join(dir, 'db');
+  let instance = setup(path); const calls = [];
+  try {
+    for (const id of [111, 112, 113]) {
+      const { invoice } = await prepare(instance.app, id); const payment = { ...snapshot(invoice), id: String(1000 + id) }; instance.setPayment(payment); await instance.app.payments.notify(notice(invoice, payment.id));
+    }
+    instance.app.store.run('UPDATE learning_provider_invoices SET next_paid_check_at=0');
+    instance.client.invoice = async id => { calls.push(id); return {}; };
+    await instance.app.payments.reconcile(); assert.equal(calls.length, 2);
+    await instance.app.payments.reconcile(); assert.equal(calls.length, 3);
+    instance.app.close(); instance = setup(path); instance.client.invoice = async id => { calls.push(id); return {}; };
+    await instance.app.payments.reconcile(); assert.equal(calls.length, 3);
+  } finally { instance.app.close(); rmSync(dir, { recursive: true, force: true }); }
 });

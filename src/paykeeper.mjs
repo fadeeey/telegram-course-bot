@@ -23,12 +23,13 @@ export function paykeeperDemoClient(botUsername, fetcher = fetch, method = "sbp"
 export function paykeeperPublicDemoClient(botUsername, fetcher = fetch) {
   return createClient({ terminal: "https://demo.paykeeper.ru", login: "demo", password: "demo", botUsername }, fetcher, demoGateway("card"), true);
 }
-function createClient({ terminal, login, password, timeZone = "Europe/Moscow", botUsername, pstype }, fetcher, demo, publicDemo = false, learningSandbox = false) {
+function createClient({ terminal, login, password, timeZone = "Europe/Moscow", botUsername, pstype, fiscalProfile }, fetcher, demo, publicDemo = false, learningSandbox = false) {
   const base = new URL(terminal);
   if (base.protocol !== "https:" || base.username || base.password || base.pathname !== "/" || base.search || base.hash ||
       (!demo && ["demo.paykeeper.ru", "testgw.paykeeper.ru"].includes(base.hostname)) || !login || !password) {
     throw new Error("Укажите выделенный тестовый терминал и API-доступ PayKeeper.");
   }
+  if (fiscalProfile !== undefined && (!learningSandbox || fiscalProfile !== "service_full_no_vat")) throw new Error("Проверьте фискальный профиль PayKeeper.");
   if (learningSandbox && pstype && !/^[A-Za-z0-9_-]{1,64}$/.test(pstype)) throw new Error("Проверьте метод оплаты PayKeeper.");
   const authorization = "Basic " + Buffer.from(login + ":" + password).toString("base64");
   const formatDate = new Intl.DateTimeFormat("sv-SE", { timeZone, dateStyle: "short" });
@@ -64,18 +65,24 @@ function createClient({ terminal, login, password, timeZone = "Europe/Moscow", b
 
   return {
     async createInvoice(invoice) {
-      const { token } = await request("/info/settings/token/") ?? {};
-      if (typeof token !== "string" || !token) throw new AppError(502, "PayKeeper не выдал токен счёта.");
-      const service = learningSandbox ? "Психология в горных лыжах" : JSON.stringify({ service_name: demo && !publicDemo ? "Тестовая услуга" : "Психология в горных лыжах",
+      let token;
+      try {
+        ({ token } = await request("/info/settings/token/") ?? {});
+        if (typeof token !== "string" || !token) throw new AppError(502, "PayKeeper не выдал токен счёта.");
+      } catch (error) { error.createNotSent = true; throw error; }
+      const service = fiscalProfile ? `;PKC|${JSON.stringify([{ name: "Психология в горных лыжах", price: invoice.amount / 100, quantity: 1, sum: invoice.amount / 100, tax: "none", item_type: "service", payment_type: "full" }])}|` : learningSandbox ? "Психология в горных лыжах" : JSON.stringify({ service_name: demo && !publicDemo ? "Тестовая услуга" : "Психология в горных лыжах",
         ...(!publicDemo && { user_result_callback: "https://t.me/" + botUsername + "?start=payment" }) });
+      if (invoice.email !== undefined && (typeof invoice.email !== "string" || invoice.email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(invoice.email))) throw Object.assign(new AppError(400, "Некорректный адрес чека."), { createNotSent: true });
+      if (invoice.phone !== undefined && (typeof invoice.phone !== "string" || !/^\+?[0-9]{10,15}$/.test(invoice.phone))) throw Object.assign(new AppError(400, "Некорректный телефон чека."), { createNotSent: true });
       const result = await request("/change/invoice/preview/", { fields: {
         token, pay_amount: (invoice.amount / 100).toFixed(2), clientid: invoice.client, orderid: invoice.ref,
+        ...(invoice.email && { client_email: invoice.email }), ...(invoice.phone && { client_phone: invoice.phone }),
         service_name: service, expiry: formatDateTime.format(invoice.expires_at),
       } });
       if (!result || typeof result.invoice_id !== "string" || !/^\d{1,40}$/.test(result.invoice_id)) {
         throw new AppError(502, "PayKeeper не вернул номер счёта.");
       }
-      return { id: result.invoice_id, url: invoiceLink(result.invoice_url) };
+      return { id: result.invoice_id, url: invoiceLink(result.invoice_url ?? new URL("/bill/" + result.invoice_id, base).href) };
     },
     findInvoices(invoice, now) {
       return request("/info/invoice/search/", { params: {
@@ -86,6 +93,16 @@ function createClient({ terminal, login, password, timeZone = "Europe/Moscow", b
       return request("/info/payments/search/", { params: {
         query: invoice.ref, beg_date: formatDate.format(invoice.created_at), end_date: formatDate.format(now + 86_400_000),
       } });
+    },
+    async receipt({ paymentId, amount, createdAt, now }) {
+      if (!/^\d{1,40}$/.test(paymentId ?? '') || !Number.isSafeInteger(amount) || !Number.isFinite(createdAt) || !Number.isFinite(now)) return;
+      const valid = row => row && String(row.payment_id) === paymentId && row.type === 'sale' && row.status === 'success' && paymentAmount(row.sum_cashless) === amount && /^\d{1,40}$/.test(String(row.id ?? ''));
+      const list = await request("/info/receipts/bydate/", { params: { start: formatDate.format(createdAt), end: formatDate.format(now + 86_400_000), 'receipt_type[0]': 'sale', 'sum_type[0]': 'sum_cashless', 'status[0]': 'success', limit: '100' } });
+      const candidates = Array.isArray(list?.receipts) ? list.receipts.filter(valid) : [];
+      if (candidates.length !== 1) return;
+      const id = String(candidates[0].id), detail = await request("/info/receipts/byid/", { params: { id } });
+      if (!valid(detail) || String(detail.id) !== id || !/^[A-Za-z0-9_-]{1,128}$/.test(detail.fop_receipt_key || '')) return;
+      return new URL(`/receipt/${detail.fop_receipt_key}/?rc_id=${id}`, base).href;
     },
     invoice(id) { return request("/info/invoice/byid/", { params: { id } }); },
     payment(id) { return request("/info/payments/byid/", { params: { id } }); },

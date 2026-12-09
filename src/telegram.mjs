@@ -10,6 +10,7 @@ import { coursePrice, releaseLessons } from "./course-release.mjs";
 import { releaseMedia } from "./release-media.mjs";
 import { loadContract, verifyBot, callbackListenHost, bindVerifiedMedia } from "./runtime/contract.mjs";
 import { startHealth } from "./runtime/health.mjs";
+import { openUpdateQueue } from "./telegram-update-queue.mjs";
 import { armShutdownDeadline, closeServerOnAbort, cleanupAll } from "./runtime/shutdown.mjs";
 
 const menu = {
@@ -426,6 +427,12 @@ export function privateSandboxNamespace({ paymentMode, courseMode, previewId, pr
   return "paykeeper-private-sandbox-v2-" + createHash("sha256").update(url.origin).digest("hex");
 }
 
+export function sandboxFiscalProfile(value, confirmedPrivateSandbox) {
+  if (!value) return undefined;
+  if (!confirmedPrivateSandbox || value !== "service_full_no_vat") throw new Error("Проверьте настройки фискального профиля PayKeeper.");
+  return value;
+}
+
 function isolatedDirectory(stateDir, name) {
   const dir = join(stateDir, name);
   try {
@@ -450,6 +457,7 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
   const publicNamespace = publicDemoNamespace({ paymentMode: process.env.LEARNING_PAYMENT_MODE, courseMode: process.env.TELEGRAM_COURSE_MODE || "off",
     username, previewId: demoId, previewMethod: process.env.PAYKEEPER_DEMO_PREVIEW_METHOD });
   const privateNamespace = privateSandboxNamespace({ paymentMode: process.env.LEARNING_PAYMENT_MODE, courseMode: process.env.TELEGRAM_COURSE_MODE || "off", previewId: demoId, previewMethod: process.env.PAYKEEPER_DEMO_PREVIEW_METHOD, terminalMode: process.env.PAYKEEPER_TERMINAL_MODE, terminal: process.env.PAYKEEPER_TERMINAL_URL, login: process.env.PAYKEEPER_API_LOGIN, password: process.env.PAYKEEPER_API_PASSWORD, confirmed: process.env.PAYKEEPER_SANDBOX_CONFIRMED, pstype: process.env.PAYKEEPER_SANDBOX_PSTYPE });
+  const fiscalProfile = sandboxFiscalProfile(process.env.PAYKEEPER_FISCAL_PROFILE, Boolean(privateNamespace));
   if (process.env.LEARNING_PAYMENT_MODE && !publicNamespace && !privateNamespace) throw new Error("Проверьте режим оплаты.");
   if (!token || !/^\d+:[A-Za-z0-9_-]+$/.test(token) || !username || !/^[A-Za-z0-9_]+$/.test(username)) {
     throw new Error("Нужны TELEGRAM_BOT_TOKEN и TELEGRAM_BOT_USERNAME в .env.");
@@ -491,7 +499,7 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
   let learningApp;
   let paymentServer, closePaymentServer;
   let stopWorker;
-  let demoApp, demoNavigation, stopDemoWorker, health;
+  let demoApp, demoNavigation, stopDemoWorker, health, updateQueue;
   try {
     if (learning) {
       const { createLearningApplication } = await import("./learning/app.mjs");
@@ -508,8 +516,8 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
         const { paykeeperLearningSandboxClient } = await import("./paykeeper.mjs");
         const terminal = process.env.PAYKEEPER_TERMINAL_URL;
         const client = paykeeperLearningSandboxClient({ terminal, login: process.env.PAYKEEPER_API_LOGIN, password: process.env.PAYKEEPER_API_PASSWORD,
-          botUsername: bot.username, timeZone: process.env.PAYKEEPER_TIMEZONE, pstype: process.env.PAYKEEPER_SANDBOX_PSTYPE });
-        payment = { mode: "sandbox", method: process.env.PAYKEEPER_SANDBOX_PSTYPE || "", terminal, client, secret: process.env.PAYKEEPER_POST_SECRET };
+          botUsername: bot.username, timeZone: process.env.PAYKEEPER_TIMEZONE, pstype: process.env.PAYKEEPER_SANDBOX_PSTYPE, fiscalProfile });
+        payment = { mode: "sandbox", method: process.env.PAYKEEPER_SANDBOX_PSTYPE || "", terminal, client, secret: process.env.PAYKEEPER_POST_SECRET, fiscalProfile };
         config = { environment: "learning-sandbox" };
       }
       learningApp = createLearningApplication(join(learningStateDir, "telegram-learning-" + bot.id + ".sqlite"), {
@@ -557,7 +565,17 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
     const demoHandle = demoApp && telegramDialog(demoCall, bot.username, new Blob([payload], { type: "video/mp4" }), demoNavigation, {
       courseFlow: demoApp.handle, media, release: true, localApi, learning: true, retireTemporary: demoApp.outbox.retireTemporary,
     });
-    let offset = readOffset(stateFile, bot.id);
+    updateQueue = openUpdateQueue(join(stateDir, "telegram-updates-" + bot.id + ".sqlite"), bot.id, readOffset(stateFile, bot.id));
+    updateQueue.start(async (update) => {
+      try {
+        const touchesDemo = demoHandle && (update.message?.chat?.id === Number(demoId) || update.callback_query?.message?.chat?.id === Number(demoId) || update.my_chat_member?.chat?.id === Number(demoId));
+        if (touchesDemo) { if (previewTarget(update, Number(demoId))) await demoHandle(update); }
+        else await handle(update);
+      } catch (error) {
+        if (!(error instanceof TelegramError) || ![400, 403, 413].includes(error.status)) throw error;
+        console.warn("Telegram отклонил ответ: HTTP " + error.status + ".");
+      }
+    });
     await call("setMyCommands", { commands: release ? commands.filter(({ command }) => command !== "richdemo")
       .map((command) => command.command === "course" ? { ...command, description: "Программа и мои уроки" } : command) : commands, scope: { type: "all_private_chats" } });
     if (learningApp) stopWorker = learningApp.startWorker(call);
@@ -571,9 +589,11 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
     let backoff = 1000;
     while (!signal.aborted) {
       try {
+        await updateQueue.prepareFetch(signal);
+        if (signal.aborted) return;
         let updates;
         try {
-          updates = await pollCall("getUpdates", { offset, timeout: 25, allowed_updates: learning
+          updates = await pollCall("getUpdates", { offset: updateQueue.offset(), limit: Math.min(100, 200 - updateQueue.count()), timeout: 25, allowed_updates: learning
             ? ["message", "callback_query", "my_chat_member"] : ["message", "callback_query"] }, 40000);
         } catch (error) {
           if (signal.aborted && error instanceof TelegramError && error.status === 0) return;
@@ -585,20 +605,8 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
           console.log("Long polling работает для @" + bot.username + ".");
           ready = true;
         }
-        for (const update of updates) {
-          if (signal.aborted) return;
-          if (!Number.isSafeInteger(update.update_id) || update.update_id < offset) continue;
-          try {
-            const touchesDemo = demoHandle && (update.message?.chat?.id === Number(demoId) || update.callback_query?.message?.chat?.id === Number(demoId) || update.my_chat_member?.chat?.id === Number(demoId));
-            if (touchesDemo) { if (previewTarget(update, Number(demoId))) await demoHandle(update); }
-            else await handle(update);
-          } catch (error) {
-            if (!(error instanceof TelegramError) || ![400, 403, 413].includes(error.status)) throw error;
-            console.warn("Telegram отклонил ответ: HTTP " + error.status + ".");
-          }
-          offset = update.update_id + 1;
-          writeOffset(stateFile, bot.id, offset);
-        }
+        const acceptedOffset = updateQueue.accept(updates);
+        writeOffset(stateFile, bot.id, acceptedOffset);
         if (requestSandbox) {
           try {
             for (const notice of await requestSandbox("pending-notifications")) {
@@ -633,6 +641,7 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
   } finally {
     health?.drain();
     await cleanupAll([
+      () => updateQueue?.stop(), () => updateQueue?.close(),
       stopDemoWorker, stopWorker, closePaymentServer, () => health?.close(),
       () => demoApp?.close(), () => demoNavigation?.close(), () => learningApp?.close(),
       () => courseStore?.close(), () => navigation.close(),

@@ -56,7 +56,8 @@ test('demo invoice uses random client, created is not payment, captured proof en
     config: { standardPrice: 1000, amdPrice: 1000, environment: 'learning-sandbox' },
     payment: { mode: 'demo-preview', client, terminal: 'https://demo.paykeeper.ru' } });
   await app.handle(id, 'start'); await app.handle(id, 'checkout'); const order = app.store.pendingOrder(id);
-  await app.handle(id, `buy-role:${order.id}:parent`); const screen = await app.handle(id, `provider-parent:${order.id}`);
+  await app.handle(id, `buy-role:${order.id}:parent`); await app.handle(id, `provider-parent:${order.id}`);
+  await app.payments.reconcile(); const screen = await app.handle(id, `provider-parent:${order.id}`);
   assert.match(screen.text, /капчу/); assert.doesNotMatch(value.client, /883526910|tg_/); assert.equal(value.amount, 1000);
   await app.handle(id, 'start', 'payment'); assert.equal(app.store.one('SELECT status FROM orders WHERE id=?', order.id).status, 'pending');
   status = 'success'; await app.handle(id, 'start', 'payment'); await app.payments.refresh(id, order.id);
@@ -72,9 +73,14 @@ test('demo recovery validates numeric invoice URL and binds it to invoice id', a
     payment: { mode: 'demo-preview', client, terminal: 'https://demo.paykeeper.ru' } });
   await app.handle(id, 'start'); await app.handle(id, 'checkout'); const order = app.store.pendingOrder(id);
   await app.handle(id, `buy-role:${order.id}:parent`); await app.handle(id, `provider-parent:${order.id}`);
+  await app.payments.reconcile();
+  app.store.run('UPDATE learning_provider_invoices SET issue_due_at=0 WHERE order_id=?', order.id);
+  await app.payments.reconcile();
   const bad = await app.handle(id, `provider-parent:${order.id}`);
   assert.ok(!bad.reply_markup.inline_keyboard.flat().some(button => button.url));
   client.linkFor = () => 'https://demo.paykeeper.ru/bill/42?pstype=sbp_testgw';
+  app.store.run('UPDATE learning_provider_invoices SET issue_due_at=0 WHERE order_id=?', order.id);
+  await app.payments.reconcile();
   const recovered = await app.handle(id, `provider-parent:${order.id}`);
   assert.equal(recovered.reply_markup.inline_keyboard[0][0].url, 'https://demo.paykeeper.ru/bill/42?pstype=sbp_testgw'); app.close();
 });
@@ -154,11 +160,13 @@ test('card recovery rejects different gateway and confirms only captured payment
   try {
     await app.handle(id, 'start'); await app.handle(id, 'checkout'); const order = app.store.pendingOrder(id);
     await app.handle(id, `buy-role:${order.id}:parent`); await app.handle(id, `provider-parent:${order.id}`);
+    await app.payments.reconcile();
     for (const bad of ['https://demo.paykeeper.ru/bill/42?pstype=sbp_testgw', 'https://demo.paykeeper.ru/bill/42?pstype=testgw&x=1', 'https://evil.example/bill/42?pstype=testgw', 'https://demo.paykeeper.ru/bill/43?pstype=testgw']) {
-      recovered = bad; const screen = await app.handle(id, `provider-parent:${order.id}`);
+      recovered = bad; app.store.run('UPDATE learning_provider_invoices SET issue_due_at=0 WHERE order_id=?', order.id); await app.payments.reconcile(); const screen = await app.handle(id, `provider-parent:${order.id}`);
       assert.ok(!screen.reply_markup.inline_keyboard.flat().some(button => button.url));
     }
     recovered = 'https://demo.paykeeper.ru/bill/42?pstype=testgw';
+    app.store.run('UPDATE learning_provider_invoices SET issue_due_at=0 WHERE order_id=?', order.id); await app.payments.reconcile();
     const screen = await app.handle(id, `provider-parent:${order.id}`);
     assert.match(screen.text, /Тестовая карта PayKeeper/); assert.match(screen.text, /капчу/);
     assert.equal(screen.reply_markup.inline_keyboard[0][0].url, recovered);

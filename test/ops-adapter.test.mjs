@@ -29,3 +29,21 @@ test('synthetic host adapter validates evidence, snapshots state and commits sta
     assert.deepEqual(calls,['pullAndCheckSpace','stopAllAndConfirm','encryptedOffsiteAndVerify','checkSchemaWithoutWrite','startAndSmoke','recordStagingEvidence']);
   } finally { await rm(dir,{recursive:true,force:true}); }
 });
+
+test('host adapter uses injected volume operations before offsite verification', async () => {
+  const calls = [];
+  const config = { imageRepository: 'ghcr.io/a/b', contractFile: '/contract', contentDir: '/content', stateDir: '/state' };
+  const port = {
+    pullAndCheckSpace: async () => { calls.push('pull'); return true; },
+    allocateSnapshot: async () => '/snapshot',
+    encryptedOffsiteAndVerify: async () => { calls.push('offsite'); return true; }
+  };
+  const adapter = createHostAdapter({ config, port,
+    preflightImpl: async x => { assert.equal(x.environment, 'staging'); calls.push('preflight'); },
+    snapshotImpl: async x => { assert.deepEqual(x, { source: '/state', destination: '/snapshot' }); calls.push('snapshot'); },
+    verifySnapshotImpl: async path => { assert.equal(path, '/snapshot'); calls.push('verify'); }
+  });
+  await adapter.preflight({ image: 'image' }, 'staging');
+  assert.equal(await adapter.backupAndVerify({}), true);
+  assert.deepEqual(calls, ['preflight', 'pull', 'snapshot', 'verify', 'offsite']);
+});

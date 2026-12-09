@@ -12,7 +12,8 @@ test('synthetic learning run retries 429 and grants mock access via observed men
   const old = { ...process.env }; for (const key of Object.keys(process.env)) if (/^(TELEGRAM_|LEARNING_|PAYKEEPER_|COURSE_)/.test(key)) delete process.env[key];
   Object.assign(process.env, { TELEGRAM_BOT_TOKEN: '123456:synthetic_test_token', TELEGRAM_BOT_USERNAME: 'synthetic_bot', TELEGRAM_COURSE_MODE: 'learning', TELEGRAM_STATE_FILE: join(dir, 'offset.json'), COURSE_MEDIA_DIR: media, LEARNING_SECRET: 'a'.repeat(64) });
   const controller = new AbortController(), requests = [], fields = [], expected = ['buy', 'payment-options', 'checkout', /^buy-role:.*:parent$/, /^pay-parent:/];
-  let poll = 0, update = 0, messageId = 0, buttons = [];
+  let poll = 0, update = 0, messageId = 0, buttons = [], answers = 0;
+  const waitFor = async (condition) => { const end = Date.now() + 3000; while (!condition()) { if (Date.now() > end) throw new Error("synthetic interaction timed out"); await new Promise(resolve => setTimeout(resolve, 5)); } };
   const request = async (target, options) => {
     const url = new URL(target); assert.equal(url.origin, 'https://api.telegram.org'); assert.match(url.pathname, /^\/bot123456:synthetic_test_token\//);
     const method = url.pathname.split('/').pop(); const body = typeof options.body === 'string' ? JSON.parse(options.body) : {}; requests.push(method); fields.push(body);
@@ -21,16 +22,20 @@ test('synthetic learning run retries 429 and grants mock access via observed men
     else if (method === 'getWebhookInfo') result = { url: '' };
     else if (method === 'sendMessage') { messageId++; buttons = body.reply_markup?.inline_keyboard?.flat() ?? []; result = { message_id: messageId }; }
     else if (method === 'editMessageText') { buttons = body.reply_markup?.inline_keyboard?.flat() ?? []; result = true; }
+    else if (method === 'answerCallbackQuery') { answers++; }
     else if (method === 'getUpdates') {
       poll++;
       if (poll === 1) return new Response(JSON.stringify({ ok: false, error_code: 429, parameters: { retry_after: 0 } }), { status: 429 });
       if (update === 0) result = [{ update_id: ++update, message: { chat: { id: 11, type: 'private' }, from: { id: 11 }, text: '/start' } }];
       else if (update === 1) result = [{ update_id: ++update, message: { chat: { id: 11, type: 'private' }, from: { id: 11 }, text: 'Тест' } }];
       else if (update - 2 < expected.length) {
-        const want = expected[update - 2]; const chosen = buttons.find(b => typeof b.callback_data === 'string' && (typeof want === 'string' ? b.callback_data === want : want.test(b.callback_data)));
+        const want = expected[update - 2];
+        if (update > 2) await waitFor(() => answers >= update - 2);
+        await waitFor(() => buttons.some(b => typeof b.callback_data === 'string' && (typeof want === 'string' ? b.callback_data === want : want.test(b.callback_data))));
+        const chosen = buttons.find(b => typeof b.callback_data === 'string' && (typeof want === 'string' ? b.callback_data === want : want.test(b.callback_data)));
         assert.ok(chosen, `missing callback ${want}; available: ${buttons.map(b => b.callback_data)}`);
         result = [{ update_id: ++update, callback_query: { id: `q${update}`, from: { id: 11 }, data: chosen.callback_data, message: { message_id: messageId, chat: { id: 11, type: 'private' }, has_protected_content: true } } }];
-      } else { controller.abort(); result = []; }
+      } else { await waitFor(() => answers >= expected.length); controller.abort(); result = []; }
     }
     return new Response(JSON.stringify({ ok: true, result }), { headers: { 'content-type': 'application/json' } });
   };
@@ -40,5 +45,24 @@ test('synthetic learning run retries 429 and grants mock access via observed men
     const db = new DatabaseSync(join(dir, 'telegram-learning-123456.sqlite'), { readOnly: true });
     try { assert.equal(db.prepare('SELECT count(*) n FROM payments').get().n, 1); assert.equal(db.prepare('SELECT count(*) n FROM enrollments').get().n, 1); } finally { db.close(); }
     assert.ok(fields.some(f => typeof f.text === 'string' && /курс|доступ/i.test(f.text)));
+  } finally { for (const key of Object.keys(process.env)) delete process.env[key]; Object.assign(process.env, old); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('normal entrypoint accepts fiscal profile only for confirmed private sandbox', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fiscal-runtime-')), media = join(dir, 'media'); mkdirSync(media);
+  for (let i = 1; i <= 6; i++) copyFileSync(new URL('../assets/paid.mp4', import.meta.url), join(media, `lesson-${i}.mp4`));
+  const old = { ...process.env }; for (const key of Object.keys(process.env)) if (/^(TELEGRAM_|LEARNING_|PAYKEEPER_|COURSE_)/.test(key)) delete process.env[key];
+  Object.assign(process.env, { TELEGRAM_BOT_TOKEN: '123456:synthetic_test_token', TELEGRAM_BOT_USERNAME: 'synthetic_bot', TELEGRAM_COURSE_MODE: 'learning', TELEGRAM_STATE_FILE: join(dir, 'offset.json'), COURSE_MEDIA_DIR: media, LEARNING_SECRET: 'a'.repeat(64), LEARNING_PAYMENT_MODE: 'sandbox', PAYKEEPER_TERMINAL_MODE: 'sandbox', PAYKEEPER_TERMINAL_URL: 'https://sandbox.example', PAYKEEPER_API_LOGIN: 'fixture', PAYKEEPER_API_PASSWORD: 'fixture', PAYKEEPER_SANDBOX_CONFIRMED: '1', PAYKEEPER_FISCAL_PROFILE: 'service_full_no_vat' });
+  const controller = new AbortController(); let polling = false;
+  const request = async (target) => { const method = new URL(target).pathname.split('/').pop(); let result = true;
+    if (method === 'getMe') result = { id: 123456, username: 'synthetic_bot' };
+    else if (method === 'getWebhookInfo') result = { url: '' };
+    else if (method === 'getUpdates') { polling = true; controller.abort(); result = []; }
+    return new Response(JSON.stringify({ ok: true, result }), { headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    await run(controller.signal, { request }); assert.equal(polling, true);
+    process.env.LEARNING_PAYMENT_MODE = ''; await assert.rejects(run(new AbortController().signal, { request }), /фискального профиля/);
+    process.env.LEARNING_PAYMENT_MODE = 'sandbox'; process.env.PAYKEEPER_FISCAL_PROFILE = 'unsupported'; await assert.rejects(run(new AbortController().signal, { request }), /фискального профиля/);
   } finally { for (const key of Object.keys(process.env)) delete process.env[key]; Object.assign(process.env, old); rmSync(dir, { recursive: true, force: true }); }
 });

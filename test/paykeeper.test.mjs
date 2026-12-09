@@ -59,3 +59,37 @@ test("заглушка PayKeeper отличает неверные подпис�
   await assert.rejects(acceptPaykeeperNotice(duplicateField, config), { status: 400 });
   await assert.rejects(acceptPaykeeperNotice(providerNotice(), { ...config, applyPayment: async () => { throw new Error("write failed"); } }), /write failed/);
 });
+
+test('learning invoice marks token acquisition failure as safe to retry before POST', async () => {
+  const { paykeeperLearningSandboxClient } = await import('../src/paykeeper.mjs');
+  const calls = [];
+  const client = paykeeperLearningSandboxClient({ terminal: 'https://sandbox.example', login: 'x', password: 'y' }, async (url) => { calls.push(url.pathname); throw Error('offline'); });
+  await assert.rejects(client.createInvoice({ amount: 1000, ref: 'ref', client: 'client', expires_at: 1700000000000 }), e => e.createNotSent === true);
+  assert.deepEqual(calls, ['/info/settings/token/']);
+});
+
+test('optional confirmed fiscal profile sends documented PKC cart and optional receipt contact', async () => {
+  const { paykeeperLearningSandboxClient } = await import('../src/paykeeper.mjs');
+  const requests = [];
+  const client = paykeeperLearningSandboxClient({ terminal: 'https://sandbox.example', login: 'x', password: 'y', fiscalProfile: 'service_full_no_vat' }, async (url, opts) => {
+    requests.push({ url, opts }); return { ok: true, json: async () => url.pathname.includes('token') ? { token: 't' } : { invoice_id: '123' } };
+  });
+  const result = await client.createInvoice({ amount: 12345, ref: 'KURS-ref', client: 'c', expires_at: 1700000000000, email: 'buyer@example.test' });
+  const fields = requests[1].opts.body;
+  assert.equal(fields.get('client_email'), 'buyer@example.test');
+  assert.match(fields.get('service_name'), /^;PKC\|\[/);
+  const cart = JSON.parse(fields.get('service_name').slice(5, -1));
+  assert.deepEqual(cart, [{ name: 'Психология в горных лыжах', price: 123.45, quantity: 1, sum: 123.45, tax: 'none', item_type: 'service', payment_type: 'full' }]);
+  assert.equal(result.url, 'https://sandbox.example/bill/123');
+});
+
+test('receipt requires exact payment, successful sale and validated key from authenticated byid', async () => {
+  const { paykeeperLearningSandboxClient } = await import('../src/paykeeper.mjs');
+  let detail = { id: '77', payment_id: '55', type: 'sale', status: 'success', sum_cashless: '10.00', fop_receipt_key: 'Abc_123' };
+  const client = paykeeperLearningSandboxClient({ terminal: 'https://sandbox.example', login: 'x', password: 'y' }, async url => ({ ok: true, json: async () => url.pathname.endsWith('/bydate/') ? { receipts: [detail] } : detail }));
+  assert.equal(await client.receipt({ paymentId: '55', amount: 1000, createdAt: 1700000000000, now: 1700000000000 }), 'https://sandbox.example/receipt/Abc_123/?rc_id=77');
+  for (const changes of [{ payment_id: '56' }, { type: 'refund' }, { status: 'created' }, { fop_receipt_key: '../evil' }, { sum_cashless: '9.00' }]) {
+    detail = { ...detail, payment_id: '55', type: 'sale', status: 'success', sum_cashless: '10.00', fop_receipt_key: 'Abc_123', ...changes };
+    assert.equal(await client.receipt({ paymentId: '55', amount: 1000, createdAt: 1700000000000, now: 1700000000000 }), undefined);
+  }
+});

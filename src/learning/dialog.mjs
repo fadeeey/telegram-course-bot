@@ -52,7 +52,7 @@ export function purchaseCompleteScreen(store, member, canEdit = true) {
 }
 
 export function createLearningDialog(store, {
-  handlers = [], media = new Map(), botId = 0, onPurchase = () => {},
+  handlers = [], media = new Map(), botId = 0, onPurchase = () => {}, onPaymentRequest = () => {}, needsPaymentContact = () => false,
   isFamilyGuest = () => false, marketingEnabled = false, externalPayments = false, access = () => undefined,
 } = {}) {
   migrate(store, "dialog-1", `
@@ -241,6 +241,11 @@ export function createLearningDialog(store, {
         return purchaseCompleteScreen(store, enrollment, ["shared", "athlete"].includes(access(id)?.role));
       }
       if (active?.id !== orderId || active.buyer_role !== expectedRole) return screen(errors.order_inactive, [backToOffer], [menu]);
+      if (needsPaymentContact(orderId)) {
+        begin("payment-contact", { orderId, role: expectedRole });
+        return screen("Введите email или телефон для чека.", [button("Назад", "order-view:" + orderId)]);
+      }
+      onPaymentRequest(id, orderId, expectedRole);
       return { paymentRequest: { owner: id, orderId, role: expectedRole } };
     }
     if (externalPayments) return screen("Для оплаты откройте счёт заново.", [backToOffer], [menu]);
@@ -304,6 +309,16 @@ export function createLearningDialog(store, {
         if (args.form?.kind === "onboarding-name" && action !== "input" && action !== "start") {
           store.run("UPDATE learning_address SET completed=1 WHERE account_id=?", id);
           clear();
+        }
+        if (action === "input" && args.form?.kind === "payment-contact") {
+          const value = typeof input === "string" ? input.trim() : "";
+          const kind = value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) ? "email" : /^\+?[0-9]{10,15}$/.test(value) ? "phone" : undefined;
+          if (!kind) return screen("Введите корректный email или телефон для чека.", [button("Назад", "order-view:" + args.form.orderId)]);
+          const order = store.pendingOrder(id);
+          if (!order || order.id !== args.form.orderId || order.buyer_role !== args.form.role) { clear(); return screen("Счёт устарел. Откройте заказ заново.", [menu]); }
+          onPaymentRequest(id, order.id, args.form.role, { kind, value });
+          clear();
+          return { paymentRequest: { owner: id, orderId: order.id, role: args.form.role } };
         }
         let member = access(id);
         if (action === "rules-accept") {

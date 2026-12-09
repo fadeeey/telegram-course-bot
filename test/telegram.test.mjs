@@ -234,3 +234,12 @@ test("постоянное приветствие не становится ак
   assert.ok(!calls.some(c => /^(?:deleteMessage|editMessage)/.test(c.method) && c.body.message_id === 101));
   assert.ok(calls.some(c => c.method === "deleteMessage" && c.body.message_id === 102));
 });
+
+test('fiscal profile requires the explicitly confirmed private sandbox', async () => {
+  const runtime = await import('../src/telegram.mjs');
+  assert.equal(typeof runtime.sandboxFiscalProfile, 'function');
+  assert.equal(runtime.sandboxFiscalProfile(undefined, false), undefined);
+  assert.equal(runtime.sandboxFiscalProfile('service_full_no_vat', true), 'service_full_no_vat');
+  assert.throws(() => runtime.sandboxFiscalProfile('service_full_no_vat', false), /настройки/);
+  assert.throws(() => runtime.sandboxFiscalProfile('unsupported', true), /настройки/);
+});

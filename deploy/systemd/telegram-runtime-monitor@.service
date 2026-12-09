@@ -1,0 +1,8 @@
+[Unit]
+Description=Read-only Telegram runtime status for %i
+
+[Service]
+Type=oneshot
+Environment=PATH=/usr/bin:/bin
+# Edit the two percentage thresholds before installing if appropriate.
+ExecStart=%h/.local/lib/telegram-runtime/tools/ops/rootless-monitor.sh %i 90 90

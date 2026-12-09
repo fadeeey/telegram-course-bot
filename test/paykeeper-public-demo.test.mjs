@@ -54,13 +54,15 @@ test('public demo offers normal prices for two users and opens only on verified 
       else history.push(await app.handle(id,'checkout'));
       const order = app.store.pendingOrder(id); assert.equal(order.amount,amount);
       history.push(await app.handle(id,`buy-role:${order.id}:${code ? 'parent':'athlete'}`));
+      await app.handle(id,`provider-${code ? 'parent':'athlete'}:${order.id}`);
+      await app.payments.reconcile();
       const screen = await app.handle(id,`provider-${code ? 'parent':'athlete'}:${order.id}`); history.push(screen);
       const link = buttons(screen).find(b=>b.text==='Перейти к оплате').url;
       assert.match(link,/^https:\/\/demo\.paykeeper\.ru\/bill\/\d+\?pstype=testgw$/);
       assert.doesNotMatch(history.map(s=>s?.text).join(' '),/тестов|капч|10 ₽|условн/i);
       const row = app.store.one('SELECT * FROM learning_provider_invoices WHERE order_id=?',order.id);
       assert.equal(row.amount,amount); assert.match(row.client, /^[a-f0-9-]{36}$/); assert.doesNotMatch(row.client, /tg_|Private/);
-      assert.match(row.ref, /^[a-f0-9-]{36}$/);
+      assert.match(row.ref, /^KURS-[a-f0-9-]{36}$/);
       const snapshot = invoices.get(row.invoice); assert.equal(snapshot.pay_amount,(amount/100).toFixed(2));
       snapshot.paymentid = String(500+id); payments.set(snapshot.paymentid,{...snapshot,id:snapshot.paymentid,status:'created',refund_amount:'0.00'});
       const legacyReturn = await app.handle(id,'start','payment');

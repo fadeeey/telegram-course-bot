@@ -42,3 +42,51 @@ test('shutdown finishes an active handler and persists offset', async () => {
   try { const running = run(controller.signal, { request, healthPort: 0 }); await started; controller.abort(); release(); await running; assert.equal(JSON.parse(readFileSync(offset)).offset, 8); }
   finally { release(); for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key]; Object.assign(process.env, previous); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('later batch processes another chat while preserving FIFO for a blocked chat', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lanes-')), media = join(dir, 'media'); mkdirSync(media); writeFileSync(join(media, 'v'), 'x');
+  const contract = { version: 1, environment: 'staging', bot: { id: 123456, username: 'synthetic_bot' }, courseMode: 'off', paymentMode: 'none', stateDir: dir, contentRoot: media, content: [{ path: 'v', sha256: createHash('sha256').update('x').digest('hex') }] };
+  const file = join(dir, 'contract.json'); writeFileSync(file, JSON.stringify(contract));
+  const previous = { ...process.env }; Object.assign(process.env, { TELEGRAM_DEPLOY_CONTRACT: file, TELEGRAM_STATE_FILE: join(dir, 'offset.json'), TELEGRAM_BOT_USERNAME: 'synthetic_bot', TELEGRAM_BOT_TOKEN: '123456:synthetic_test_token' });
+  const controller = new AbortController(); let release, gotB; const gate = new Promise(resolve => { release = resolve; }); const b = new Promise(resolve => { gotB = resolve; });
+  let polls = 0; const sends = [];
+  const update = (id, chat) => ({ update_id: id, message: { chat: { id: chat, type: 'private' }, from: { id: chat }, text: '/start' } });
+  const request = async (target, options) => {
+    const method = new URL(target).pathname.split('/').pop(); const body = typeof options.body === 'string' ? JSON.parse(options.body) : {};
+    let result = true;
+    if (method === 'getMe') result = { id: 123456, username: 'synthetic_bot' };
+    if (method === 'getWebhookInfo') result = { url: '' };
+    if (method === 'getUpdates') {
+      polls++;
+      if (polls === 1) result = [update(1, 11)];
+      else if (polls === 2) result = [update(2, 11), update(3, 22)];
+      else { await new Promise(resolve => options.signal.addEventListener('abort', resolve, { once: true })); result = []; }
+    }
+    if (method === 'sendMessage') { sends.push(body.chat_id); if (body.chat_id === 11 && sends.filter(x => x === 11).length === 1) await gate; if (body.chat_id === 22) gotB(); result = { message_id: sends.length }; }
+    return new Response(JSON.stringify({ ok: true, result }), { headers: { 'content-type': 'application/json' } });
+  };
+  const running = run(controller.signal, { request, healthPort: 0 });
+  try {
+    await Promise.race([b, new Promise((_, reject) => setTimeout(() => reject(new Error('second chat was blocked')), 500))]);
+    assert.deepEqual(sends, [11, 22]); release();
+    await new Promise(resolve => setTimeout(resolve, 50)); assert.deepEqual(sends, [11, 22, 11]);
+  } finally { release(); controller.abort(); await running; for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key]; Object.assign(process.env, previous); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('full durable inbox stops getUpdates until capacity becomes available', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'full-inbox-')), media = join(dir, 'media'); mkdirSync(media); writeFileSync(join(media, 'v'), 'x');
+  const file = join(dir, 'contract.json'); writeFileSync(file, JSON.stringify({ version: 1, environment: 'staging', bot: { id: 123456, username: 'synthetic_bot' }, courseMode: 'off', paymentMode: 'none', stateDir: dir, contentRoot: media, content: [{ path: 'v', sha256: createHash('sha256').update('x').digest('hex') }] }));
+  const previous = { ...process.env }; Object.assign(process.env, { TELEGRAM_DEPLOY_CONTRACT: file, TELEGRAM_STATE_FILE: join(dir, 'offset.json'), TELEGRAM_BOT_USERNAME: 'synthetic_bot', TELEGRAM_BOT_TOKEN: '123456:synthetic_test_token' });
+  const controller = new AbortController(); let release, filled; const gate = new Promise(resolve => { release = resolve; }); const full = new Promise(resolve => { filled = resolve; }); const limits = [];
+  const request = async (target, options) => {
+    const method = new URL(target).pathname.split('/').pop(); const body = typeof options.body === 'string' ? JSON.parse(options.body) : {}; let result = true;
+    if (method === 'getMe') result = { id: 123456, username: 'synthetic_bot' };
+    if (method === 'getWebhookInfo') result = { url: '' };
+    if (method === 'getUpdates') { limits.push(body.limit); const start = (limits.length - 1) * 100 + 1; result = Array.from({ length: 100 }, (_, i) => ({ update_id: start + i, message: { chat: { id: start + i, type: 'private' }, text: '/start' } })); if (limits.length === 2) filled(); }
+    if (method === 'sendMessage') { await gate; result = { message_id: 1 }; }
+    return new Response(JSON.stringify({ ok: true, result }), { headers: { 'content-type': 'application/json' } });
+  };
+  const running = run(controller.signal, { request, healthPort: 0 });
+  try { await full; await new Promise(resolve => setTimeout(resolve, 50)); assert.deepEqual(limits, [100, 100]); }
+  finally { controller.abort(); release(); await running; for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key]; Object.assign(process.env, previous); rmSync(dir, { recursive: true, force: true }); }
+});
