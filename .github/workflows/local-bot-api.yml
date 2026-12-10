@@ -34,9 +34,11 @@ jobs:
             --label "org.opencontainers.image.revision=$SOURCE_SHA" -t "$image" .
           image_id=$(docker image inspect "$image" --format '{{.Id}}')
           [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "image=$image" >> "$GITHUB_OUTPUT"
-          echo "image_id=$image_id" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag=$tag"
+            echo "image=$image"
+            echo "image_id=$image_id"
+          } >> "$GITHUB_OUTPUT"
       - name: Smoke test without network or credentials
         env:
           IMAGE_ID: ${{ steps.build.outputs.image_id }}
