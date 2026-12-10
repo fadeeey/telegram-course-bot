@@ -17,20 +17,20 @@ test('live test rejects absent opt-in, invalid ID, conflicting settings and non-
 });
 
 test('live payment is 100 rubles, requires matching provider proof and blocks other buyers', async () => {
-  let invoice, paymentAmount = '1.00', paymentStatus = 'success', refundAmount = '0.00'; const calls = [];
+  let invoice, invoiceId = 41, paymentId = 54, paymentAmount = '1.00', paymentStatus = 'success', refundAmount = '0.00'; const calls = [];
   const fetcher = async (target, options) => {
     const url = new URL(target); calls.push({ path: url.pathname, body: options.body?.toString() });
     let body;
     if (url.pathname === '/info/settings/token/') body = { token: 'fixture-token' };
-    else if (url.pathname === '/change/invoice/preview/') { const form = new URLSearchParams(options.body); invoice = Object.fromEntries(form); body = { invoice_id: '42', invoice_url: 'https://merchant.example/bill/42' }; }
-    else if (url.pathname === '/info/invoice/byid/') body = { id: '42', orderid: invoice.orderid, clientid: invoice.clientid, pay_amount: '100.00', paymentid: '55' };
-    else if (url.pathname === '/info/payments/byid/') body = { id: '55', orderid: invoice.orderid, clientid: invoice.clientid, pay_amount: paymentAmount, status: paymentStatus, refund_amount: refundAmount };
+    else if (url.pathname === '/change/invoice/preview/') { const form = new URLSearchParams(options.body); invoice = Object.fromEntries(form); invoiceId++; paymentId++; body = { invoice_id: String(invoiceId), invoice_url: `https://merchant.example/bill/${invoiceId}` }; }
+    else if (url.pathname === '/info/invoice/byid/') body = { id: String(invoiceId), orderid: invoice.orderid, clientid: invoice.clientid, pay_amount: '100.00', paymentid: String(paymentId) };
+    else if (url.pathname === '/info/payments/byid/') body = { id: String(paymentId), orderid: invoice.orderid, clientid: invoice.clientid, pay_amount: paymentAmount, status: paymentStatus, refund_amount: refundAmount };
     else if (url.pathname === '/info/receipts/bydate/') body = { receipts: [] };
     else throw new Error('unexpected fixture path ' + url.pathname);
     return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
   };
   const client = paykeeperLearningLiveTestClient({ terminal: env.PAYKEEPER_TERMINAL_URL, login: 'fixture', password: 'fixture', botUsername: 'test_bot', fiscalProfile: env.PAYKEEPER_FISCAL_PROFILE }, fetcher);
-  const app = createLearningApplication(':memory:', { secret: 'fixture', botId: 1, now: () => 1000000, config: { standardPrice: 10000, amdPrice: 10000 }, payment: { mode: 'paykeeper-live-test', terminal: env.PAYKEEPER_TERMINAL_URL, method: '', client, fiscalProfile: env.PAYKEEPER_FISCAL_PROFILE, allowedOwner: 11 } });
+  const app = createLearningApplication(':memory:', { secret: 'fixture', botId: 1, now: () => 1000000, config: { environment: 'paykeeper-live-test', standardPrice: 10000, amdPrice: 10000 }, payment: { mode: 'paykeeper-live-test', terminal: env.PAYKEEPER_TERMINAL_URL, method: '', client, fiscalProfile: env.PAYKEEPER_FISCAL_PROFILE, allowedOwner: 11 } });
   try {
     assert.equal(await app.handle(12, 'start'), undefined); assert.equal(calls.length, 0);
     await app.handle(11, 'start'); const offer = await app.handle(11, 'buy'); assert.match(offer.text, /Реальная оплата/); assert.match(offer.text, /Без промокода — 100 ₽/); assert.match(offer.text, /АМД — 100 ₽/);
@@ -46,19 +46,35 @@ test('live payment is 100 rubles, requires matching provider proof and blocks ot
     assert.equal(app.store.one('SELECT count(*) n FROM enrollments').n, 0);
     paymentAmount = '100.00'; await app.payments.refresh(11, order.id); assert.equal(app.store.one('SELECT count(*) n FROM enrollments').n, 1);
     assert.equal(stored.amount, 10000);
+    const firstEnrollment = app.family.access(11); assert.equal(firstEnrollment.order_id, order.id);
+    const oldInvite = app.family.createInvite(11);
+    paymentStatus = 'refunded'; refundAmount = '50.00'; await app.payments.refresh(11, order.id);
+    assert.equal(app.store.one('SELECT status FROM orders WHERE id=?', order.id).status, 'paid');
+    assert.match((await app.handle(11, 'buy')).text, /Курс уже открыт/);
+    refundAmount = 'unknown'; await assert.rejects(app.payments.refresh(11, order.id));
+    assert.equal(app.store.one('SELECT status FROM orders WHERE id=?', order.id).status, 'paid');
     paymentStatus = 'refunded'; refundAmount = '100.00'; await app.payments.refresh(11, order.id);
     assert.equal(app.store.one('SELECT status FROM orders WHERE id=?', order.id).status, 'refunded');
-    const next = await app.handle(11, 'buy');
-    assert.match(next.text, /Курс уже открыт/);
-    assert.equal(app.store.one('SELECT count(*) n FROM enrollments').n, 1);
-    assert.equal(app.store.one("SELECT count(*) n FROM orders WHERE status='pending'").n, 0);
+    assert.equal(app.family.access(11), undefined);
+    const next = await app.handle(11, 'buy'); assert.match(next.text, /Без промокода — 100 ₽/);
+    await app.handle(11, 'checkout'); const second = app.store.pendingOrder(11);
+    assert.notEqual(second.id, order.id); assert.equal(second.amount, 10000);
+    await app.handle(11, 'buy-role:' + second.id + ':parent'); await app.handle(11, 'provider-parent:' + second.id);
+    await app.handle(11, 'input', 'owner@example.test'); paymentStatus = 'success'; refundAmount = '0.00';
+    await app.payments.reconcile();
+    assert.equal(app.store.one('SELECT status FROM orders WHERE id=?', second.id).status, 'paid');
+    assert.equal(app.family.access(11).order_id, second.id);
+    assert.notEqual(app.family.access(11).id, firstEnrollment.id);
+    assert.equal(app.store.one('SELECT count(*) n FROM enrollments').n, 2);
+    app.store.observe({ id: 12 }); assert.throws(() => app.family.request(12, oldInvite.token));
+    assert.ok(app.family.createInvite(11));
   } finally { app.close(); }
 });
 
 test('live queue refuses unrelated owners and amounts before issuing an invoice', async () => {
   let requests = 0;
   const client = { createInvoice: async () => { requests++; throw Error('unexpected'); }, findInvoices: async () => { requests++; return []; } };
-  const app = createLearningApplication(':memory:', { secret: 'fixture', botId: 1, now: () => 1000000, config: { standardPrice: 10000, amdPrice: 10000 }, payment: { mode: 'paykeeper-live-test', terminal: env.PAYKEEPER_TERMINAL_URL, method: '', client, fiscalProfile: env.PAYKEEPER_FISCAL_PROFILE, allowedOwner: 11 } });
+  const app = createLearningApplication(':memory:', { secret: 'fixture', botId: 1, now: () => 1000000, config: { environment: 'paykeeper-live-test', standardPrice: 10000, amdPrice: 10000 }, payment: { mode: 'paykeeper-live-test', terminal: env.PAYKEEPER_TERMINAL_URL, method: '', client, fiscalProfile: env.PAYKEEPER_FISCAL_PROFILE, allowedOwner: 11 } });
   try {
     app.store.observe({ id: 12 }); const other = app.store.checkout(12, { buyerRole: 'parent' });
     assert.throws(() => app.payments.reserve(12, other.id, 'parent'));
@@ -70,7 +86,7 @@ test('live queue refuses unrelated owners and amounts before issuing an invoice'
 
 test('live AMD checkout reserves the same fixed amount', async () => {
   const client = { createInvoice: async () => { throw Error('unexpected'); } };
-  const app = createLearningApplication(':memory:', { secret: 'fixture', botId: 1, config: { standardPrice: 10000, amdPrice: 10000 }, payment: { mode: 'paykeeper-live-test', terminal: env.PAYKEEPER_TERMINAL_URL, method: '', client, fiscalProfile: env.PAYKEEPER_FISCAL_PROFILE, allowedOwner: 11 } });
+  const app = createLearningApplication(':memory:', { secret: 'fixture', botId: 1, config: { environment: 'paykeeper-live-test', standardPrice: 10000, amdPrice: 10000 }, payment: { mode: 'paykeeper-live-test', terminal: env.PAYKEEPER_TERMINAL_URL, method: '', client, fiscalProfile: env.PAYKEEPER_FISCAL_PROFILE, allowedOwner: 11 } });
   try {
     app.store.createPromo({ code: 'AMD-TEST', campaign: 'fixture' }); await app.handle(11, 'start');
     await app.handle(11, 'payment-options'); await app.handle(11, 'promo');

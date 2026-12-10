@@ -103,7 +103,9 @@ export function createLearningDialog(store, {
   function base({ id, action, input, form, begin, clear, account }) {
     const [route, origin] = action.split(":");
     if (["demo", "rules"].includes(route) && origin === "about") action = route;
-    const enrollment = store.one("SELECT * FROM enrollments WHERE buyer_id=? OR athlete_id=? OR parent_id=?", id, id, id);
+    const enrollment = liveTestPayment
+      ? store.one("SELECT e.* FROM enrollments e JOIN orders o ON o.id=e.order_id WHERE o.status='paid' AND (e.buyer_id=? OR e.athlete_id=? OR e.parent_id=?) ORDER BY e.rowid DESC LIMIT 1", id, id, id)
+      : store.one("SELECT * FROM enrollments WHERE buyer_id=? OR athlete_id=? OR parent_id=?", id, id, id);
     const mayBuy = store.purchaseEligibility(id) === "available";
     const purchaseDenied = "Этот аккаунт участвует в семейном доступе. Заказ открывается на аккаунте покупателя.";
     const purchase = mayBuy && [buy];

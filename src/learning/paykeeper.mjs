@@ -116,6 +116,9 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
     return store.tx(() => {
       const current = invoiceFor(invoice.order_id);
       const order = store.one('SELECT * FROM orders WHERE id=?', invoice.order_id);
+      if (mode === 'paykeeper-live-test' && payment.status === 'refunded' && refund < invoice.amount) {
+        check(invoice, paymentId, 'partial_refund_review', payment.status, refund); return false;
+      }
       if (payment.status === 'refunded' || refund >= invoice.amount) {
         if (current.payment_id === paymentId && order?.status === 'paid') {
           store.transitionOrder(order, 'refunded');
