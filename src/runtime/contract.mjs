@@ -1,3 +1,5 @@
+import { validateLiveTest } from './live-test.mjs';
+export { validateLiveTest } from './live-test.mjs';
 import { readFileSync, realpathSync, readdirSync, statSync, lstatSync, openSync, readSync, closeSync } from 'node:fs';
 import { resolve, relative, isAbsolute, sep, join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -10,6 +12,7 @@ function sha256File(path) {
 }
 
 const fail = () => { throw new Error('Проверьте настройки runtime-контракта.'); };
+
 const inside = (root, path) => { const r = relative(root, path); return r && !r.startsWith('..' + sep) && r !== '..' && !isAbsolute(r); };
 export function loadContract(env = process.env) {
   if (!env.TELEGRAM_DEPLOY_CONTRACT) return null;
@@ -19,10 +22,12 @@ export function loadContract(env = process.env) {
   }
   let c;
   try { c = JSON.parse(readFileSync(env.TELEGRAM_DEPLOY_CONTRACT, 'utf8')); } catch { fail(); }
-  if (c.version !== 1 || !['staging', 'production'].includes(c.environment) || !Number.isSafeInteger(c.bot?.id) || c.bot.id <= 0 || !/^[A-Za-z0-9_]{5,32}$/.test(c.bot.username ?? '') || !['off', 'demo', 'preview', 'sandbox', 'learning'].includes(c.courseMode) || !['none', 'public-demo', 'sandbox', 'simulated'].includes(c.paymentMode)) fail();
+  if (c.version !== 1 || !['staging', 'production'].includes(c.environment) || !Number.isSafeInteger(c.bot?.id) || c.bot.id <= 0 || !/^[A-Za-z0-9_]{5,32}$/.test(c.bot.username ?? '') || !['off', 'demo', 'preview', 'sandbox', 'learning'].includes(c.courseMode) || !['none', 'public-demo', 'sandbox', 'simulated', 'paykeeper-live-test'].includes(c.paymentMode)) fail();
   if (c.environment === 'production' && (c.courseMode !== 'learning' || c.paymentMode !== 'sandbox')) fail();
   if (c.courseMode === 'learning' && c.paymentMode === 'none') fail();
   if (c.paymentMode === 'simulated' && (c.environment !== 'staging' || c.courseMode !== 'learning' || ['PAYKEEPER_TERMINAL_URL', 'PAYKEEPER_API_LOGIN', 'PAYKEEPER_API_PASSWORD', 'PAYKEEPER_POST_SECRET', 'PAYKEEPER_FISCAL_PROFILE', 'PAYKEEPER_DEMO_PREVIEW_TELEGRAM_ID', 'PAYKEEPER_DEMO_PREVIEW_METHOD'].some(key => env[key]))) fail();
+  if (c.paymentMode === 'paykeeper-live-test') validateLiveTest(c, env);
+  else if (env.PAYKEEPER_LIVE_TEST_CONFIRMED || env.PAYKEEPER_LIVE_TEST_TELEGRAM_ID) fail();
   if (env.PAYKEEPER_CALLBACK_LISTEN_HOST && (env.PAYKEEPER_CALLBACK_LISTEN_HOST !== '0.0.0.0' || c.paymentMode !== 'sandbox')) fail();
   if ((env.TELEGRAM_COURSE_MODE || 'off') !== c.courseMode || (env.LEARNING_PAYMENT_MODE || 'none') !== c.paymentMode || env.TELEGRAM_BOT_USERNAME?.replace(/^@/, '').toLowerCase() !== c.bot.username.toLowerCase()) fail();
   if (![undefined, 'cloud', 'local'].includes(c.telegramApi) || (c.telegramApi === 'local' && c.environment !== 'staging') || (env.TELEGRAM_LOCAL_API === '1') !== (c.telegramApi === 'local') || (env.TELEGRAM_LOCAL_API && !['0', '1'].includes(env.TELEGRAM_LOCAL_API)) || env.COURSE_USE_FIXTURES === '1') fail();

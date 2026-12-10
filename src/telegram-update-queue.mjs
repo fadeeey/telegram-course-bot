@@ -2,7 +2,7 @@ import { chmodSync, existsSync, openSync, closeSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 
 // One database per bot token identity; an accepted offset and its payloads commit together.
-export function openUpdateQueue(file, botId, initialOffset = 0, { capacity = 200, concurrency = 4, retryMs = 1000, maxAttempts = 5, now = Date.now, cursorMaxAgeMs = 86400000 } = {}) {
+export function openUpdateQueue(file, botId, initialOffset = 0, { capacity = 200, concurrency = 4, retryMs = 1000, maxAttempts = 5, now = Date.now, cursorMaxAgeMs = 86400000, acceptUpdate = () => true } = {}) {
   if (!Number.isSafeInteger(botId) || botId <= 0 || !Number.isSafeInteger(initialOffset) || initialOffset < 0 || !Number.isInteger(capacity) || capacity < 1 || !Number.isInteger(concurrency) || concurrency < 1 || !Number.isInteger(maxAttempts) || maxAttempts < 1) throw new Error('Invalid update queue settings');
   if (!existsSync(file)) closeSync(openSync(file, 'wx', 0o600));
   chmodSync(file, 0o600);
@@ -85,7 +85,7 @@ export function openUpdateQueue(file, botId, initialOffset = 0, { capacity = 200
         for (const update of updates) {
           if (!Number.isSafeInteger(update?.update_id) || update.update_id < 0 || update.update_id >= Number.MAX_SAFE_INTEGER) throw new Error('Invalid Telegram update ID');
           if (update.update_id < start) continue;
-          insert.run(update.update_id, chatKey(update), JSON.stringify(update));
+          if (acceptUpdate(update)) insert.run(update.update_id, chatKey(update), JSON.stringify(update));
           next = Math.max(next, update.update_id + 1);
         }
         if (count() > capacity) throw new Error('Telegram update queue capacity exceeded');

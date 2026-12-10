@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, copyFileSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, copyFileSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
@@ -87,4 +87,36 @@ test('simulated payment cannot start without the explicit staging contract', asy
     await assert.rejects(run(new AbortController().signal, { request: async () => { contacted = true; throw Error('unexpected network'); } }), /режим оплаты/);
     assert.equal(contacted, false);
   } finally { for (const key of Object.keys(process.env)) delete process.env[key]; Object.assign(process.env, old); }
+});
+
+test('live-test runtime accepts only the configured private account and never contacts the terminal on start', { timeout: 10000 }, async () => {
+  const { createHash } = await import('node:crypto');
+  const dir = mkdtempSync(join(tmpdir(), 'live-runtime-')), media = join(dir, 'media'); mkdirSync(media);
+  for (let i = 1; i <= 6; i++) copyFileSync(new URL('../assets/paid.mp4', import.meta.url), join(media, `lesson-${i}.mp4`));
+  const old = { ...process.env }, previousFetch = globalThis.fetch;
+  for (const key of Object.keys(process.env)) if (/^(TELEGRAM_|LEARNING_|PAYKEEPER_|COURSE_)/.test(key)) delete process.env[key];
+  const content = Array.from({ length: 6 }, (_, i) => { const path = `lesson-${i + 1}.mp4`; return { path, sha256: createHash('sha256').update(readFileSync(join(media, path))).digest('hex') }; });
+  const contract = { version: 1, environment: 'staging', bot: { id: 123456, username: 'synthetic_bot' }, courseMode: 'learning', paymentMode: 'paykeeper-live-test', stateDir: dir, contentRoot: media, content };
+  const file = join(dir, 'contract.json'); writeFileSync(file, JSON.stringify(contract));
+  Object.assign(process.env, { TELEGRAM_DEPLOY_CONTRACT: file, TELEGRAM_BOT_TOKEN: '123456:synthetic_test_token', TELEGRAM_BOT_USERNAME: 'synthetic_bot', TELEGRAM_COURSE_MODE: 'learning', TELEGRAM_STATE_FILE: join(dir, 'offset.json'), COURSE_MEDIA_DIR: media, LEARNING_SECRET: 'a'.repeat(64), LEARNING_PAYMENT_MODE: 'paykeeper-live-test', PAYKEEPER_LIVE_TEST_CONFIRMED: '1', PAYKEEPER_LIVE_TEST_TELEGRAM_ID: '11', PAYKEEPER_TERMINAL_MODE: 'live', PAYKEEPER_FISCAL_PROFILE: 'service_full_no_vat', PAYKEEPER_TERMINAL_URL: 'https://merchant.example/', PAYKEEPER_API_LOGIN: 'fixture', PAYKEEPER_API_PASSWORD: 'fixture' });
+  const controller = new AbortController(), recipients = []; let poll = 0, terminalCalls = 0;
+  globalThis.fetch = async () => { terminalCalls++; throw Error('unexpected merchant request'); };
+  const request = async (target, options) => {
+    const method = new URL(target).pathname.split('/').pop(), body = typeof options.body === 'string' ? JSON.parse(options.body) : {};
+    let result = true;
+    if (method === 'getMe') result = { id: 123456, username: 'synthetic_bot' };
+    else if (method === 'getWebhookInfo') result = { url: '' };
+    else if (method === 'sendMessage') { recipients.push(body.chat_id); result = { message_id: 1 }; }
+    else if (method === 'getUpdates') {
+      if (++poll === 1) result = [
+        { update_id: 1, message: { chat: { id: 12, type: 'private' }, from: { id: 12 }, text: '/start' } },
+        { update_id: 2, message: { chat: { id: 11, type: 'group' }, from: { id: 11 }, text: '/start' } },
+        { update_id: 3, message: { chat: { id: 11, type: 'private' }, from: { id: 11 }, text: '/start' } },
+      ];
+      else { const deadline = Date.now() + 3000; while (!recipients.length && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5)); controller.abort(); result = []; }
+    }
+    return new Response(JSON.stringify({ ok: true, result }), { headers: { 'content-type': 'application/json' } });
+  };
+  try { await run(controller.signal, { request }); assert.deepEqual(recipients, [11]); assert.equal(terminalCalls, 0); }
+  finally { globalThis.fetch = previousFetch; for (const key of Object.keys(process.env)) delete process.env[key]; Object.assign(process.env, old); rmSync(dir, { recursive: true, force: true }); }
 });

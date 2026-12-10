@@ -9,15 +9,17 @@ const single = value => Array.isArray(value) ? value.length === 1 ? value[0] : u
 const matches = (value, invoice) => value?.orderid === invoice.ref && value.clientid === invoice.client &&
   paymentAmount(value.pay_amount) === invoice.amount && (!value.currency || value.currency === invoice.currency);
 
-export function learningPaykeeper(store, { mode, client, secret, terminal, method = 'sbp', fiscalProfile }, { onPurchase = () => {}, onInvoice = () => {}, onReceipt = () => {} } = {}) {
-  if (!['sandbox', 'demo-preview', 'public-demo'].includes(mode) || !client) throw new Error('Требуется явная конфигурация тестового PayKeeper.');
-  if (fiscalProfile !== undefined && (mode !== 'sandbox' || fiscalProfile !== 'service_full_no_vat')) throw new Error('Проверьте фискальный профиль PayKeeper.');
+export function learningPaykeeper(store, { mode, client, secret, terminal, method = 'sbp', fiscalProfile, allowedOwner }, { onPurchase = () => {}, onInvoice = () => {}, onReceipt = () => {} } = {}) {
+  if (!['sandbox', 'demo-preview', 'public-demo', 'paykeeper-live-test'].includes(mode) || !client) throw new Error('Требуется явная конфигурация PayKeeper.');
+  if (fiscalProfile !== undefined && (!['sandbox', 'paykeeper-live-test'].includes(mode) || fiscalProfile !== 'service_full_no_vat')) throw new Error('Проверьте фискальный профиль PayKeeper.');
+  if (mode === 'paykeeper-live-test' && (!Number.isSafeInteger(allowedOwner) || allowedOwner <= 0 || fiscalProfile !== 'service_full_no_vat' || secret || method)) throw new Error('Проверьте ограничения реальной оплаты.');
+  const eligible = invoice => mode !== 'paykeeper-live-test' || (invoice?.owner_id === allowedOwner && invoice.amount === 10000 && invoice.currency === 'RUB');
   const demo = mode === 'demo-preview' || mode === 'public-demo';
   if (mode === 'public-demo' && method !== 'card') throw new Error('Проверьте настройки предпросмотра PayKeeper.');
   const gateway = demo ? demoGateway(method) : undefined;
   const origin = new URL(terminal);
   if (origin.protocol !== 'https:' || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash ||
-      (demo ? origin.origin !== 'https://demo.paykeeper.ru' : ['demo.paykeeper.ru', 'testgw.paykeeper.ru'].includes(origin.hostname))) throw new Error('Нужен выделенный тестовый терминал.');
+      (demo ? origin.origin !== 'https://demo.paykeeper.ru' : ['demo.paykeeper.ru', 'testgw.paykeeper.ru'].includes(origin.hostname))) throw new Error('Нужен выделенный терминал PayKeeper.');
   migrate(store, 'paykeeper-1', `
     CREATE TABLE learning_provider_invoices(ref TEXT PRIMARY KEY, order_id TEXT UNIQUE NOT NULL REFERENCES orders(id), owner_id INTEGER NOT NULL,
       amount INTEGER NOT NULL, currency TEXT NOT NULL, buyer_role TEXT NOT NULL, client TEXT NOT NULL, created_at INTEGER NOT NULL,
@@ -42,7 +44,7 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
     'INSERT INTO learning_provider_checks VALUES(?,?,?,?,?,?,?)', randomUUID(), invoice.ref, paymentId ?? null, outcome, status, refund, store.now());
   const safeLink = value => {
     try { const url = new URL(value); if (url.origin === origin.origin && !url.username && !url.password && !url.hash && (/^\/bill\/\d{1,40}$/.test(url.pathname) && (demo ? url.search === '?pstype=' + gateway : !url.search || (method && url.search === '?pstype=' + encodeURIComponent(method))))) return url.href; } catch {}
-    throw new AppError(502, 'Некорректная ссылка тестового счёта.');
+    throw new AppError(502, 'Некорректная ссылка счёта.');
   };
   const saveInvoice = (invoice, id, url) => store.tx(() => {
     if (!idPattern.test(id ?? '')) throw new AppError(502, 'Некорректный номер счёта.');
@@ -57,7 +59,7 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
   function reserve(owner, orderId, role, contact) {
     return store.tx(() => {
       const order = store.one('SELECT * FROM orders WHERE id=? AND buyer_id=?', orderId, owner);
-      if (!order || order.status !== 'pending' || order.expires_at <= store.now() || order.buyer_role !== role) throw new AppError(409, 'Счёт уже закрыт или роль изменилась.');
+      if ((mode === 'paykeeper-live-test' && (owner !== allowedOwner || order?.amount !== 10000)) || !order || order.status !== 'pending' || order.expires_at <= store.now() || order.buyer_role !== role) throw new AppError(409, 'Счёт уже закрыт или роль изменилась.');
       let invoice = invoiceFor(orderId);
       if (!invoice) {
         const ref = 'KURS-' + randomUUID();
@@ -86,7 +88,7 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
       store.run('UPDATE learning_provider_invoices SET issue_attempted=1,issue_due_at=? WHERE ref=?', now + 60_000, ref);
       return invoice;
     });
-    if (!claim) return;
+    if (!claim || !eligible(claim)) return;
     try {
       if (!claim.issue_attempted) {
         const contact = store.one('SELECT kind,value FROM learning_provider_contacts WHERE ref=?', claim.ref);
@@ -103,6 +105,7 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
     } catch (error) { store.tx(() => { store.run('UPDATE learning_provider_invoices SET issue_error=1,issue_attempted=? WHERE ref=?', error.createNotSent === true ? 0 : 1, ref); if (error.createNotSent !== true) store.run('DELETE FROM learning_provider_contacts WHERE ref=?', ref); }); }
   }
   async function verify(invoice, paymentId) {
+    if (!eligible(invoice)) throw new AppError(409, 'Платёж не соответствует ограничениям.');
     if (!idPattern.test(paymentId ?? '')) throw new AppError(409, 'Нет номера операции.');
     const payment = single(await client.payment(paymentId));
     const refund = paymentAmount(payment?.refund_amount);
@@ -147,7 +150,7 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
   }
   async function refresh(owner, orderId) {
     const invoice = invoiceFor(orderId);
-    if (!invoice || invoice.owner_id !== owner || !invoice.invoice) return;
+    if (!invoice || !eligible(invoice) || invoice.owner_id !== owner || !invoice.invoice) return;
     const snapshot = single(await client.invoice(invoice.invoice));
     if (!matches(snapshot, invoice) || snapshot?.id !== invoice.invoice) { store.tx(() => check(invoice, null, 'invoice_mismatch')); return; }
     if (idPattern.test(snapshot.paymentid ?? '')) await verify(invoice, snapshot.paymentid);
@@ -171,6 +174,7 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
           return row;
         });
         if (!item) break;
+        if (!eligible(item)) continue;
         try {
           const value = await client.receipt({ paymentId: item.payment_id, amount: item.amount, createdAt: item.created_at, now: store.now() });
           if (!value) continue;

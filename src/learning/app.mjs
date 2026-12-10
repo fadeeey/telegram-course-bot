@@ -40,7 +40,7 @@ export function createLearningApplication(path, {
     const dialog = createLearningDialog(store, {
       botId, media, handlers: [support.handle, family.handle, profiles.handle, blocks.handle, reminders.handle, audience.handle],
       onPurchase, simulatedPayment, onPaymentRequest: (id, orderId, role, contact) => payments?.reserve(id, orderId, role, contact),
-      needsPaymentContact: orderId => payment?.fiscalProfile === "service_full_no_vat" && !store.one("SELECT 1 FROM learning_provider_invoices WHERE order_id=?", orderId), isFamilyGuest: family.hasInviteHistory, marketingEnabled: enabled, externalPayments: Boolean(payments),
+      needsPaymentContact: orderId => payment?.fiscalProfile === "service_full_no_vat" && !store.one("SELECT 1 FROM learning_provider_invoices WHERE order_id=?", orderId), isFamilyGuest: family.hasInviteHistory, marketingEnabled: enabled, externalPayments: Boolean(payments), liveTestPayment: payment?.mode === "paykeeper-live-test",
       access: family.access,
     });
     let wakePayment = () => {};
@@ -61,7 +61,7 @@ export function createLearningApplication(path, {
       }
       const ready = invoice.invoice && invoice.expires_at > store.now();
       const showCheck = invoice && (invoice.issue_error || store.now() - invoice.created_at >= 90_000);
-      return screen(ready ? (payment.mode === "demo-preview" ? (payment.method === "card" ? "Тестовая карта PayKeeper, 10 ₽ условно. На шлюзе используйте заполненные тестовые данные, пройдите капчу и завершите оплату. После подтверждения бот пришлёт уведомление и откроет курс." : "Тестовый СБП, 10 ₽ условно. На шлюзе пройдите капчу и завершите оплату. После подтверждения бот откроет курс.") : "Счёт готов. После подтверждения оплаты бот пришлёт сообщение и откроет курс.") : (invoice?.issue_error && invoice.issue_attempted ? "Статус счёта уточняется. Если ссылка не появится, обратитесь в поддержку: повторное создание не выполняется." : "Счёт готовится и проверяется. Бот пришлёт ссылку, когда она будет готова."),
+      return screen(ready ? (payment.mode === "demo-preview" ? (payment.method === "card" ? "Тестовая карта PayKeeper, 10 ₽ условно. На шлюзе используйте заполненные тестовые данные, пройдите капчу и завершите оплату. После подтверждения бот пришлёт уведомление и откроет курс." : "Тестовый СБП, 10 ₽ условно. На шлюзе пройдите капчу и завершите оплату. После подтверждения бот откроет курс.") : payment.mode === "paykeeper-live-test" ? "Реальная оплата: будут списаны 100 ₽. Выберите способ оплаты на странице счёта. После подтверждения бот откроет курс." : "Счёт готов. После подтверждения оплаты бот пришлёт сообщение и откроет курс.") : (invoice?.issue_error && invoice.issue_attempted ? "Статус счёта уточняется. Если ссылка не появится, обратитесь в поддержку: повторное создание не выполняется." : "Счёт готовится и проверяется. Бот пришлёт ссылку, когда она будет готова."),
         ready && [{ text: "Перейти к оплате", url: invoice.url }],
         showCheck && [button("Проверить оплату", "provider-" + role + ":" + orderId)],
         [button("Назад", "order-view:" + orderId)], [menu]);
@@ -71,6 +71,7 @@ export function createLearningApplication(path, {
       return result;
     };
     const handle = (id, action, input, context) => {
+      if (payment?.mode === "paykeeper-live-test" && id !== payment.allowedOwner) return;
       const deepBlock = /^deep-block:([A-Za-z0-9_-]{1,55})$/.exec(action);
       const token = deepBlock && /^h_([a-f0-9]{32})$/.exec(deepBlock[1]);
       if (token) {
@@ -92,7 +93,7 @@ export function createLearningApplication(path, {
             if (job.kind === "payment-invoice") {
               const invoice = store.one("SELECT i.* FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id WHERE i.order_id=? AND i.owner_id=? AND i.invoice IS NOT NULL AND i.expires_at>? AND o.expires_at>? AND o.status='pending' AND o.buyer_id=i.owner_id AND o.amount=i.amount AND i.currency='RUB' AND o.buyer_role=i.buyer_role", job.data.order_id, job.recipient, store.now(), store.now());
               if (!invoice) return;
-              return { text: "Счёт готов. После оплаты бот откроет курс.", reply_markup: { inline_keyboard: [[{ text: "Перейти к оплате", url: invoice.url }]] } };
+              return { text: payment?.mode === "paykeeper-live-test" ? "Реальная оплата: будут списаны 100 ₽. После подтверждения бот откроет курс." : "Счёт готов. После оплаты бот откроет курс.", reply_markup: { inline_keyboard: [[{ text: "Перейти к оплате", url: invoice.url }]] } };
             }
             if (job.kind === "payment") {
               const order = store.one("SELECT * FROM orders WHERE id=? AND buyer_id=? AND status='paid'", job.data.order_id, job.recipient);

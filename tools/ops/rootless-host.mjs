@@ -53,7 +53,7 @@ export async function loadRootlessConfig(environment, { uid, home }) {
   for (const key of ['composeFile', 'emptyEnvFile', 'githubTokenFile', 'resticPasswordFile', 'approvalFile', 'resticPath']) await protectedPath(c[key], uid);
   await access(c.resticPath, constants.X_OK);
   for (const key of ['directory', 'snapshotDir', 'stagingDirectory']) await protectedPath(c[key], uid, true);
-  for (const file of ['tools/ops/rootless-helper.mjs', 'tools/ops/preflight.mjs', 'tools/ops/snapshot.mjs']) await protectedPath(join(installed, file), uid);
+  for (const file of ['tools/ops/rootless-helper.mjs', 'tools/ops/preflight.mjs', 'tools/ops/snapshot.mjs', 'src/runtime/live-test.mjs']) await protectedPath(join(installed, file), uid);
   if ((await readFile(c.emptyEnvFile, 'utf8')).trim()) throw Error('compose env file must be empty');
   for (const key of ['githubTokenFile', 'resticPasswordFile']) if (((await lstat(c[key])).mode & 0o077) !== 0) throw Error('credential permissions invalid');
   return c;
@@ -70,7 +70,7 @@ export function createRootlessPort({ config: c, environment, uid, home, run = ex
     ? a.version === 1 && a.action === 'rollback' && a.environment === environment && a.fromImage === candidate.rollbackFrom && a.toImage === candidate.image && a.stateDir === volume('state') && a.contentDir === volume('content') && a.compatible === true
     : a.version === 1 && a.environment === environment && a.runId === candidate.runId && a.digest === candidate.digest && a.stateDir === volume('state') && a.compatible === true;
   const helper = async (operation, args, mounts, destination) => {
-    const result = await docker(['create', '--pull', 'never', '--network', 'none', '--user', '1000:1000', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--memory', '256m', '--pids-limit', '64', ...(operation === 'preflight' ? ['--read-only'] : []), '--entrypoint', operation === 'snapshot' ? '/usr/bin/flock' : 'node', '--label', `com.docker.compose.project=${project}`, ...['rootless-helper.mjs', 'preflight.mjs', 'snapshot.mjs'].flatMap(file => ['--mount', `type=bind,src=${join(installed, 'tools/ops', file)},dst=/helpers/${file},readonly`]), ...mounts, c.helperImage, ...(operation === 'snapshot' ? ['-n', '-x', '/state/.runtime.lock', 'node'] : []), '/helpers/rootless-helper.mjs', operation, ...args]);
+    const result = await docker(['create', '--pull', 'never', '--network', 'none', '--user', '1000:1000', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--memory', '256m', '--pids-limit', '64', ...(operation === 'preflight' ? ['--read-only'] : []), '--entrypoint', operation === 'snapshot' ? '/usr/bin/flock' : 'node', '--label', `com.docker.compose.project=${project}`, ...['rootless-helper.mjs', 'preflight.mjs', 'snapshot.mjs'].flatMap(file => ['--mount', `type=bind,src=${join(installed, 'tools/ops', file)},dst=/helpers/${file},readonly`]), ...['--mount', `type=bind,src=${join(installed, 'src/runtime/live-test.mjs')},dst=/src/runtime/live-test.mjs,readonly`], ...mounts, c.helperImage, ...(operation === 'snapshot' ? ['-n', '-x', '/state/.runtime.lock', 'node'] : []), '/helpers/rootless-helper.mjs', operation, ...args]);
     const id = result.stdout.trim();
     if (!/^[a-f0-9]{64}$/.test(id)) throw Error('invalid helper container ID');
     try {
@@ -149,7 +149,7 @@ export function createRootlessPort({ config: c, environment, uid, home, run = ex
         catch (error) { if (i === 29) throw error; await new Promise(resolve => setTimeout(resolve, 2000)); }
       }
     },
-    async recordStagingEvidence(candidate, paymentMode) { if (!['sandbox', 'simulated'].includes(paymentMode)) throw Error('missing verified payment mode'); if (paymentMode === 'simulated') return true; await writeFile(join(c.directory, `staging-${candidate.runId}.json`), JSON.stringify({ version: 1, runId: candidate.runId, digest: candidate.digest, sequence: candidate.sequence, paymentMode }) + '\n', { mode: 0o600, flag: 'wx' }); return true; },
+    async recordStagingEvidence(candidate, paymentMode) { if (!['sandbox', 'simulated', 'paykeeper-live-test'].includes(paymentMode)) throw Error('missing verified payment mode'); if (['simulated', 'paykeeper-live-test'].includes(paymentMode)) return true; await writeFile(join(c.directory, `staging-${candidate.runId}.json`), JSON.stringify({ version: 1, runId: candidate.runId, digest: candidate.digest, sequence: candidate.sequence, paymentMode }) + '\n', { mode: 0o600, flag: 'wx' }); return true; },
     async verifyStagingEvidence(candidate) {
       try { const evidence = JSON.parse(await readFile(join(c.stagingDirectory, `staging-${candidate.runId}.json`), 'utf8')), ledger = JSON.parse(await readFile(join(c.stagingDirectory, 'ledger.json'), 'utf8')); return evidence.version === 1 && evidence.paymentMode === 'sandbox' && evidence.runId === candidate.runId && evidence.digest === candidate.digest && evidence.sequence === candidate.sequence && ledger.phase === 'committed' && ledger.sequence === candidate.sequence && ledger.current === candidate.image; } catch { return false; }
     }
