@@ -1,4 +1,10 @@
-FROM debian:bookworm-slim AS build
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS runtime-base
+RUN apt-get update && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends ca-certificates libssl3t64 zlib1g \
+    && rm -rf /var/lib/apt/lists/* \
+    && install -d -m 0700 -o 1000 -g 1000 /data
+
+FROM runtime-base AS build
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates cmake g++ git gperf libssl-dev make zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
@@ -11,10 +17,7 @@ RUN cmake -S . -B /build -DCMAKE_BUILD_TYPE=Release \
     && cmake --build /build --target telegram-bot-api --parallel 1 \
     && strip /build/telegram-bot-api
 
-FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 zlib1g \
-    && rm -rf /var/lib/apt/lists/* \
-    && install -d -m 0700 -o 1000 -g 1000 /data
+FROM runtime-base
 COPY --from=build /build/telegram-bot-api /usr/local/bin/
 USER 1000:1000
 ENTRYPOINT ["telegram-bot-api", "--local", "--http-port=8081", "--dir=/data"]
