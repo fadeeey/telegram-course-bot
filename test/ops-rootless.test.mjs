@@ -202,3 +202,62 @@ test('volume preflight returns the mode attested by its offline helper', async (
   assert.deepEqual(await port.volumePreflight({ image: 'image', registry: 'registry', environment: 'staging' }), { paymentMode: 'simulated' });
   assert.ok(calls[0].includes('--network')); assert.ok(calls[0].includes('--read-only'));
 });
+
+test('local API overlay is explicit staging-only and uses immutable same-repository image', async () => {
+  const { localApiSettings } = await import('../tools/ops/rootless-host.mjs');
+  const imageRepository = 'ghcr.io/example/bot', image = imageRepository + '@sha256:' + 'a'.repeat(64);
+  assert.equal(localApiSettings({ imageRepository }, 'staging'), false);
+  assert.equal(localApiSettings({ imageRepository, localApiImage: image }, 'staging'), true);
+  assert.throws(() => localApiSettings({ imageRepository, localApiImage: image }, 'production'));
+  assert.throws(() => localApiSettings({ imageRepository, localApiImage: imageRepository + ':latest' }, 'staging'));
+  assert.throws(() => localApiSettings({ imageRepository, localApiImage: 'ghcr.io/other/bot@sha256:' + 'a'.repeat(64) }, 'staging'));
+});
+
+test('offline helper transport must match selected rootless overlay', async () => {
+  const { createRootlessPort } = await import('../tools/ops/rootless-host.mjs');
+  const id = 'a'.repeat(64), imageRepository = 'ghcr.io/example/bot', localApiImage = imageRepository + '@sha256:' + 'b'.repeat(64);
+  let reported = {};
+  const run = async (_exe, args) => {
+    if (args.includes('create')) return { stdout: id };
+    if (args.includes('start')) return { stdout: JSON.stringify({ paymentMode: 'simulated', ...reported }) };
+    if (args.includes('inspect')) return { stdout: JSON.stringify({ Status: 'exited', ExitCode: 0, OOMKilled: false }) };
+    return { stdout: '' };
+  };
+  const local = createRootlessPort({ config: { helperImage: 'fixed', imageRepository, localApiImage }, environment: 'staging', uid: 1000, home: '/home/test', run });
+  const cloud = createRootlessPort({ config: { helperImage: 'fixed', imageRepository }, environment: 'staging', uid: 1000, home: '/home/test', run });
+  const args = { image: 'image', registry: 'registry', environment: 'staging' };
+  await assert.rejects(local.volumePreflight(args), /transport/); reported = { telegramApi: 'local' };
+  assert.equal((await local.volumePreflight(args)).telegramApi, 'local'); await assert.rejects(cloud.volumePreflight(args), /transport/);
+});
+
+test('local API overlay config shares only read-only media and exposes no host port', async t => {
+  const { spawnSync } = await import('node:child_process');
+  if (spawnSync('docker', ['compose', 'version'], { stdio: 'ignore' }).status !== 0) return t.skip('Docker Compose unavailable');
+  const env = { ...process.env, RUNTIME_IMAGE_REPOSITORY: 'ghcr.io/example/bot', RUNTIME_IMAGE_DIGEST: 'a'.repeat(64), RUNTIME_ENVIRONMENT: 'staging', RUNTIME_LOCAL_API_IMAGE: 'ghcr.io/example/bot@sha256:' + 'b'.repeat(64) };
+  const result = spawnSync('docker', ['compose', '--env-file', '/dev/null', '-f', 'compose.runtime-rootless.yaml', '-f', 'compose.runtime-rootless-local-api.yaml', 'config', '--format', 'json'], { env, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr); const config = JSON.parse(result.stdout), app = config.services.telegram, api = config.services['telegram-bot-api'];
+  assert.equal(app.environment.TELEGRAM_LOCAL_API, '1'); assert.equal(api.image, env.RUNTIME_LOCAL_API_IMAGE); assert.equal(api.user, '1000:1000'); assert.equal(api.read_only, true); assert.equal(api.ports, undefined);
+  assert.equal(api.logging.driver, 'none');
+  const mount = service => service.volumes.find(v => v.target === '/app/course-media');
+  assert.equal(mount(app).source, mount(api).source); assert.equal(mount(api).read_only, true);
+  assert.equal(api.volumes.some(v => v.target === '/var/lib/telegram-bot'), false);
+  assert.equal(app.volumes.some(v => v.target === '/run/api-credentials'), false);
+});
+
+test('normal staging preflight selects local overlay and checks its volumes before stopping', async () => {
+  const { createRootlessPort } = await import('../tools/ops/rootless-host.mjs');
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'local-overlay-'));
+  try {
+    const imageRepository = 'ghcr.io/example/bot', digest = 'sha256:' + 'a'.repeat(64), localApiImage = imageRepository + '@sha256:' + 'b'.repeat(64), candidate = { runId: 7, digest, image: imageRepository + '@' + digest };
+    const approvalFile = join(dir, 'approval.json'); await writeFile(approvalFile, JSON.stringify({ version: 1, environment: 'staging', runId: 7, digest, stateDir: 'telegram-staging-state', compatible: true }));
+    const calls = [], config = { imageRepository, localApiImage, approvalFile, composeFile: join(dir, 'compose.yaml'), emptyEnvFile: join(dir, 'empty.env'), resticPath: '/fake/restic', resticRepository: 'sftp:backup:/test', resticPasswordFile: '/fake/password', snapshotDir: dir, minFreeBytes: 1 };
+    const port = createRootlessPort({ config, environment: 'staging', uid: 1000, home: '/home/test', run: async (exe, args, options) => { calls.push({ exe, args, options }); return { stdout: '[]' }; } });
+    assert.equal(await port.pullAndCheckSpace(candidate), true);
+    const compose = calls.filter(x => x.args.includes('compose')); assert.equal(compose.length, 2);
+    assert.ok(compose.every(x => x.args.some(a => a.endsWith('/compose.runtime-rootless-local-api.yaml')) && x.options.env.RUNTIME_LOCAL_API_IMAGE === localApiImage));
+    assert.ok(calls.some(x => x.args.includes('telegram-staging-api-data') && x.args.includes('telegram-staging-api-credentials')));
+    assert.equal(calls.some(x => x.args.includes('stop')), false);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

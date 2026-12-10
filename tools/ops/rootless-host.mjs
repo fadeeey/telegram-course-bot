@@ -35,6 +35,11 @@ export async function checkRootlessRepository(value, { environment, uid, home })
   if (entry.uid !== uid || (entry.mode & 0o7777) !== 0o700) throw Error('local staging repository must be private and account-owned');
   return true;
 }
+export function localApiSettings(config, environment) {
+  if (config.localApiImage === undefined) return false;
+  if (environment !== 'staging' || typeof config.imageRepository !== 'string' || !/^ghcr\.io\/[a-z0-9._/-]+$/.test(config.imageRepository) || typeof config.localApiImage !== 'string' || !config.localApiImage.startsWith(config.imageRepository + '@sha256:') || !/^[a-f0-9]{64}$/.test(config.localApiImage.slice((config.imageRepository + '@sha256:').length))) throw Error('invalid local Telegram API image');
+  return true;
+}
 export async function loadRootlessConfig(environment, { uid, home }) {
   if (!['staging', 'production'].includes(environment) || !Number.isInteger(uid) || uid < 1) throw Error('invalid account or environment');
   const path = join(home, '.config/telegram-runtime', `${environment}.json`);
@@ -42,6 +47,7 @@ export async function loadRootlessConfig(environment, { uid, home }) {
   const c = JSON.parse(await readFile(path, 'utf8'));
   if (c.uid !== uid || (environment === 'production' && (!Number.isInteger(c.stagingUid) || c.stagingUid < 1 || c.stagingUid === uid))) throw Error('separate environment account required');
   if (c.project !== `telegram-${environment}` || (!/^ghcr\.io\/[a-z0-9._/-]+$/.test(c.imageRepository || '') || !new RegExp(`^${c.imageRepository.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@sha256:[a-f0-9]{64}$`).test(c.helperImage || '')) || !Number.isSafeInteger(c.minFreeBytes) || c.minFreeBytes < 1) throw Error('invalid rootless configuration');
+  if (localApiSettings(c, environment)) await protectedPath(join(installed, 'compose.runtime-rootless-local-api.yaml'), uid);
   await checkRootlessRepository(c.resticRepository, { environment, uid, home });
   if (c.resticPath !== join(home, '.local/bin/restic')) throw Error('invalid restic executable path');
   for (const key of ['composeFile', 'emptyEnvFile', 'githubTokenFile', 'resticPasswordFile', 'approvalFile', 'resticPath']) await protectedPath(c[key], uid);
@@ -53,11 +59,11 @@ export async function loadRootlessConfig(environment, { uid, home }) {
   return c;
 }
 export function createRootlessPort({ config: c, environment, uid, home, run = execFile }) {
-  const project = `telegram-${environment}`, socket = `/run/user/${uid}/docker.sock`;
+  const project = `telegram-${environment}`, socket = `/run/user/${uid}/docker.sock`, localApi = localApiSettings(c, environment);
   const baseEnv = { PATH: '/usr/bin:/bin', HOME: home, LANG: 'C', DOCKER_CONFIG: join(home, '.docker') };
   const call = (exe, args, env = baseEnv) => run(exe, args, { env, timeout: 600000, maxBuffer: 8 * 1024 * 1024 });
   const docker = args => call('/usr/bin/docker', ['--host', `unix://${socket}`, ...args]);
-  const compose = (candidate, args) => call('/usr/bin/docker', ['--host', `unix://${socket}`, 'compose', '-p', project, '--project-directory', dirname(c.composeFile), '--env-file', c.emptyEnvFile, '-f', c.composeFile, ...args], { ...baseEnv, RUNTIME_IMAGE_REPOSITORY: c.imageRepository, RUNTIME_IMAGE_DIGEST: candidate.digest.slice(7), RUNTIME_ENVIRONMENT: environment, RUNTIME_CPUS: environment === 'production' ? '1' : '0' });
+  const compose = (candidate, args) => call('/usr/bin/docker', ['--host', `unix://${socket}`, 'compose', '-p', project, '--project-directory', dirname(c.composeFile), '--env-file', c.emptyEnvFile, '-f', c.composeFile, ...(localApi ? ['-f', join(installed, 'compose.runtime-rootless-local-api.yaml')] : []), ...args], { ...baseEnv, RUNTIME_IMAGE_REPOSITORY: c.imageRepository, RUNTIME_IMAGE_DIGEST: candidate.digest.slice(7), RUNTIME_ENVIRONMENT: environment, RUNTIME_CPUS: environment === 'production' ? '1' : '0', ...(localApi ? { RUNTIME_LOCAL_API_IMAGE: c.localApiImage } : {}) });
   const restic = args => call(c.resticPath, ['-r', c.resticRepository, '--password-file', c.resticPasswordFile, ...args]);
   const volume = type => `telegram-${environment}-${type}`;
   const approved = (a, candidate) => candidate.rollbackFrom
@@ -85,7 +91,9 @@ export function createRootlessPort({ config: c, environment, uid, home, run = ex
     },
     async volumePreflight({ image, registry, environment: env }) {
       const output = await helper('preflight', [image, registry, env], ['--mount', `type=volume,src=${volume('content')},dst=/content,readonly`, '--mount', `type=volume,src=${volume('secrets')},dst=/secrets,readonly`]);
-      return JSON.parse(output);
+      const result = JSON.parse(output);
+      if ((result.telegramApi === 'local') !== localApi) throw Error('Telegram transport differs from trusted host configuration');
+      return result;
     },
     async volumeSnapshot({ destination }) {
       await helper('snapshot', [], ['--mount', `type=volume,src=${volume('state')},dst=/state,readonly`], destination);
@@ -105,6 +113,10 @@ export function createRootlessPort({ config: c, environment, uid, home, run = ex
     async pullAndCheckSpace(candidate) {
       if (!approved(JSON.parse(await readFile(c.approvalFile, 'utf8')), candidate)) throw Error('explicit data compatibility approval required');
       await compose(candidate, ['config', '--quiet']); await compose(candidate, ['pull']);
+      if (localApi) {
+        await docker(['volume', 'inspect', 'telegram-staging-api-data', 'telegram-staging-api-credentials']);
+        await docker(['run', '--rm', '--pull', 'never', '--network', 'none', '--read-only', '--user', '1000:1000', '--memory', '64m', '--pids-limit', '32', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--entrypoint', '/bin/sh', '--mount', 'type=volume,src=telegram-staging-api-data,dst=/data', '--mount', 'type=volume,src=telegram-staging-api-credentials,dst=/credentials,readonly', c.localApiImage, '-ec', "test -w /data; id=$(cat /credentials/api-id); hash=$(cat /credentials/api-hash); case \"$id\" in ''|*[!0-9]*) exit 1 ;; esac; if [ \"${#id}\" -gt 10 ] || [ \"$id\" -lt 1 ] || [ \"$id\" -gt 2147483647 ]; then exit 1; fi; case \"$hash\" in ''|*[!0-9a-fA-F]*) exit 1 ;; esac; [ \"${#hash}\" -eq 32 ]"]);
+      }
       return this.backupPreflight();
     },
     async stopAllAndConfirm(candidate) {

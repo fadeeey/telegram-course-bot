@@ -125,3 +125,29 @@ test('simulated learning is opt-in staging only, with no callback or implicit fa
     f.c.environment = 'production'; f.save(); assert.throws(() => loadContract(env));
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
 });
+
+test('local Telegram API requires an explicit matching staging contract', () => {
+  const f = fixture();
+  try {
+    f.c.telegramApi = 'local'; f.save();
+    assert.equal(loadContract({ ...f.env, TELEGRAM_LOCAL_API: '1' }).telegramApi, 'local');
+    assert.throws(() => loadContract(f.env));
+    f.c.telegramApi = 'cloud'; f.save(); assert.throws(() => loadContract({ ...f.env, TELEGRAM_LOCAL_API: '1' }));
+    f.c.telegramApi = 'local'; f.c.environment = 'production'; f.c.courseMode = 'learning'; f.c.paymentMode = 'sandbox'; f.save();
+    assert.throws(() => loadContract({ ...f.env, TELEGRAM_LOCAL_API: '1', TELEGRAM_COURSE_MODE: 'learning', LEARNING_PAYMENT_MODE: 'sandbox', COURSE_MEDIA_DIR: f.media }));
+    f.c.environment = 'staging'; f.c.telegramApi = 'other'; f.save(); assert.throws(() => loadContract({ ...f.env, TELEGRAM_LOCAL_API: '1' }));
+  } finally { rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+test('large media verification keeps memory bounded for both contract and media binding', async () => {
+  const { truncateSync } = await import('node:fs'); const { spawnSync } = await import('node:child_process');
+  const f = fixture();
+  try {
+    const path = join(f.media, 'clip.mp4'), size = 96 * 1024 * 1024; writeFileSync(path, ''); truncateSync(path, size);
+    const hash = createHash('sha256'), block = Buffer.alloc(1024 * 1024); for (let i = 0; i < 96; i++) hash.update(block);
+    f.c.content[0].sha256 = hash.digest('hex'); f.save();
+    const script = `import { loadContract, bindVerifiedMedia } from './src/runtime/contract.mjs'; const env=JSON.parse(process.argv[1]); const before=process.memoryUsage().rss; const c=loadContract(env); bindVerifiedMedia(c,new Map([['clip',{path:process.argv[2]}]])); console.log(process.memoryUsage().rss-before);`;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script, JSON.stringify(f.env), path], { cwd: process.cwd(), encoding: 'utf8' });
+    assert.equal(child.status, 0, child.stderr); assert.ok(Number(child.stdout.trim()) < 50 * 1024 * 1024, `RSS grew ${child.stdout.trim()} bytes`);
+  } finally { rmSync(f.dir, { recursive: true, force: true }); }
+});

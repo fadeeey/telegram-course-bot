@@ -8,6 +8,7 @@ export async function preflight({ image, registry, contractFile, contentDir, env
   if (!/^ghcr\.io\/[a-z0-9._/-]+$/.test(registry) || !new RegExp(`^${registry.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@sha256:[a-f0-9]{64}$`).test(image)) throw Error('image is not an allowed immutable digest');
   const contract = JSON.parse(await readFile(contractFile, 'utf8'));
   if (contract.version !== 1 || contract.environment !== environment || contract.stateDir !== '/var/lib/telegram-bot' || contract.contentRoot !== '/app/course-media' || !Array.isArray(contract.content) || !contract.content.length) throw Error('contract mismatch');
+  if (![undefined, 'cloud', 'local'].includes(contract.telegramApi) || (contract.telegramApi === 'local' && environment !== 'staging')) throw Error('unapproved Telegram transport');
   if (!contract.bot || !Number.isSafeInteger(contract.bot.id) || contract.bot.id <= 0 || !/^[A-Za-z0-9_]{5,32}$/.test(contract.bot.username || '')) throw Error('invalid bot identity');
   if (contract.courseMode !== 'learning' || !(contract.paymentMode === 'sandbox' || (environment === 'staging' && contract.paymentMode === 'simulated'))) throw Error('unapproved mode');
   const root = await realpath(contentDir), seen = new Set();
@@ -32,7 +33,7 @@ export async function preflight({ image, registry, contractFile, contentDir, env
     }
   }
   await checkAll(root);
-  return { environment, digest: image.split('@')[1], contentCount: seen.size, paymentMode: contract.paymentMode };
+  return { environment, digest: image.split('@')[1], contentCount: seen.size, paymentMode: contract.paymentMode, ...(contract.telegramApi === 'local' ? { telegramApi: 'local' } : {}) };
 }
 if (process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname)) {
   const [image, registry, contractFile, contentDir, environment] = process.argv.slice(2);

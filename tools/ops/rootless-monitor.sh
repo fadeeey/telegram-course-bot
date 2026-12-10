@@ -19,8 +19,8 @@ unset DOCKER_CONTEXT DOCKER_HOST
 host="unix://$socket"
 security=$(docker --host "$host" info --format '{{json .SecurityOptions}}' 2>/dev/null) || { echo 'rootless Docker unavailable' >&2; exit 1; }
 case "$security" in *'"name=rootless"'*|*'"name=rootless,'*) ;; *) echo 'daemon is not confirmed rootless' >&2; exit 1 ;; esac
-ids=$(docker --host "$host" ps -aq --filter "label=com.docker.compose.project=$project" 2>/dev/null) || { echo 'container status unavailable' >&2; exit 1; }
-[ -n "$ids" ] || { echo "$project: no containers" >&2; exit 1; }
+ids=$(docker --host "$host" ps -aq --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=telegram" 2>/dev/null) || { echo 'container status unavailable' >&2; exit 1; }
+[ "$(printf '%s\n' "$ids" | awk 'NF {n++} END {print n+0}')" -eq 1 ] || { echo "$project: expected one bot container" >&2; exit 1; }
 failed=0
 for id in $ids; do
   case "$id" in *[!0-9a-f]*|'') echo 'invalid container ID' >&2; exit 1 ;; esac
