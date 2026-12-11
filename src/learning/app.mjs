@@ -93,7 +93,7 @@ export function createLearningApplication(path, {
             if (job.kind === "payment-invoice") {
               const invoice = store.one("SELECT i.* FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id WHERE i.order_id=? AND i.owner_id=? AND i.invoice IS NOT NULL AND i.expires_at>? AND o.expires_at>? AND o.status='pending' AND o.buyer_id=i.owner_id AND o.amount=i.amount AND i.currency='RUB' AND o.buyer_role=i.buyer_role", job.data.order_id, job.recipient, store.now(), store.now());
               if (!invoice) return;
-              return { text: payment?.mode === "paykeeper-live-test" ? "Реальная оплата: будут списаны 100 ₽. После подтверждения бот откроет курс." : "Счёт готов. После оплаты бот откроет курс.", reply_markup: { inline_keyboard: [[{ text: "Перейти к оплате", url: invoice.url }]] } };
+              return { text: payment?.mode === "paykeeper-live-test" ? "Реальная оплата: будут списаны 100 ₽. После подтверждения бот откроет курс." : "Счёт готов. После оплаты бот откроет курс.", reply_markup: { inline_keyboard: [[{ text: "Перейти к оплате", url: invoice.url }], [button("Статус счёта", "provider-" + invoice.buyer_role + ":" + invoice.order_id)]] } };
             }
             if (job.kind === "payment") {
               const order = store.one("SELECT * FROM orders WHERE id=? AND buyer_id=? AND status='paid'", job.data.order_id, job.recipient);

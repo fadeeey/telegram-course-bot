@@ -150,6 +150,30 @@ test('worker confirms payment and sends access without a click; cooldown survive
   app.close(); rmSync(dir, { recursive: true, force: true });
 });
 
+test('invoice notice opens the same invoice status and delays manual checking', async () => {
+  let now = 1000000, creates = 0;
+  const { app, client } = setup(':memory:', () => now);
+  const createInvoice = client.createInvoice;
+  client.createInvoice = async value => { creates++; return createInvoice(value); };
+  try {
+    const { order, invoice } = await prepare(app);
+    const deliveries = [];
+    await app.outbox.tick(async (_, body) => { deliveries.push(body); return { message_id: 1 }; }, app.prepareNotice);
+    const buttons = deliveries[0].reply_markup.inline_keyboard.flat();
+    assert.ok(buttons.some(b => b.text === 'Перейти к оплате' && b.url === invoice.url));
+    const status = buttons.find(b => b.text === 'Статус счёта');
+    assert.equal(status.callback_data, 'provider-parent:' + order.id);
+    const early = await app.handle(10, status.callback_data);
+    assert.ok(!early.reply_markup.inline_keyboard.flat().some(b => b.text === 'Проверить оплату'));
+    now += 90_000;
+    const delayed = await app.handle(10, status.callback_data);
+    assert.ok(delayed.reply_markup.inline_keyboard.flat().some(b => b.text === 'Проверить оплату'));
+    await app.payments.reconcile();
+    assert.equal(creates, 1);
+    assert.equal(app.store.one('SELECT count(*) n FROM learning_provider_invoices WHERE order_id=?', order.id).n, 1);
+  } finally { app.close(); }
+});
+
 test('poll skips inactive orders and roles, rejects refunds and continues after provider errors', async () => {
   const { app, client, setPayment } = setup(':memory:');
   try {
