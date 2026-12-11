@@ -53,7 +53,7 @@ export function purchaseCompleteScreen(store, member, canEdit = true) {
 
 export function createLearningDialog(store, {
   handlers = [], media = new Map(), botId = 0, onPurchase = () => {}, onPaymentRequest = () => {}, needsPaymentContact = () => false,
-  isFamilyGuest = () => false, marketingEnabled = false, externalPayments = false, simulatedPayment = false, access = () => undefined,
+  isFamilyGuest = () => false, marketingEnabled = false, externalPayments = false, simulatedPayment = false, liveTestPayment = false, access = () => undefined,
 } = {}) {
   migrate(store, "dialog-1", `
     CREATE TABLE learning_forms (
@@ -72,11 +72,12 @@ export function createLearningDialog(store, {
     CREATE TABLE learning_rules_pending (account_id INTEGER PRIMARY KEY REFERENCES accounts(id), enrollment_id TEXT NOT NULL REFERENCES enrollments(id), action TEXT NOT NULL) STRICT;
   `);
 
+  const chargeWarning = liveTestPayment ? "Реальная оплата: с карты или через СБП будут списаны 100 ₽.\n\n" : "";
   const inclusions = "Шесть видеоуроков с практикой. Бессрочный доступ для одного спортсмена. Можно подключить один Telegram-аккаунт ребёнка.";
   function checkoutScreen(order, chooseRole = false) {
     const role = order.buyer_role;
     const selecting = !role || chooseRole;
-    return screen((simulatedPayment ? "Тестовая оплата: деньги не списываются.\n\n" : "") + "«" + courseTitle + "» — " + money(order.amount) + "\n" +
+    return screen((simulatedPayment ? "Тестовая оплата: деньги не списываются.\n\n" : chargeWarning) + "«" + courseTitle + "» — " + money(order.amount) + "\n" +
       (order.promo_id ? "Применён промокод АМД.\n" : "") +
       inclusions + "\n" +
       (selecting ? "\nДля кого вы покупаете курс?" : "\nРоль вашего аккаунта: " + roleNames[role] + "."),
@@ -93,7 +94,7 @@ export function createLearningDialog(store, {
     const active = store.pendingOrder(id);
     if (active) return checkoutScreen(active);
     const offer = store.offer(id);
-    return screen((simulatedPayment ? "Тестовая оплата: деньги не списываются.\n\n" : "") + "«" + courseTitle + "»\n\nБез промокода — " + money(offer.amount) + "\nС промокодом АМД — " + money(store.config.amdPrice) +
+    return screen((simulatedPayment ? "Тестовая оплата: деньги не списываются.\n\n" : chargeWarning) + "«" + courseTitle + "»\n\nБез промокода — " + money(offer.amount) + "\nС промокодом АМД — " + money(store.config.amdPrice) +
       "\n\n" + inclusions + "\n\nКурс можно купить себе или ребёнку.",
       [button(simulatedPayment ? "Тестовая оплата" : "Оплатить", "payment-options", "primary")], [button("Пока не покупаю", "decline"), program],
       marketingEnabled && account.audience !== "athlete" && [button("Напомнить о курсе", "marketing:ask")], [button("Назад", "start")], [help]);
@@ -102,7 +103,9 @@ export function createLearningDialog(store, {
   function base({ id, action, input, form, begin, clear, account }) {
     const [route, origin] = action.split(":");
     if (["demo", "rules"].includes(route) && origin === "about") action = route;
-    const enrollment = store.one("SELECT * FROM enrollments WHERE buyer_id=? OR athlete_id=? OR parent_id=?", id, id, id);
+    const enrollment = liveTestPayment
+      ? store.one("SELECT e.* FROM enrollments e JOIN orders o ON o.id=e.order_id WHERE o.status='paid' AND (e.buyer_id=? OR e.athlete_id=? OR e.parent_id=?) ORDER BY e.rowid DESC LIMIT 1", id, id, id)
+      : store.one("SELECT * FROM enrollments WHERE buyer_id=? OR athlete_id=? OR parent_id=?", id, id, id);
     const mayBuy = store.purchaseEligibility(id) === "available";
     const purchaseDenied = "Этот аккаунт участвует в семейном доступе. Заказ открывается на аккаунте покупателя.";
     const purchase = mayBuy && [buy];
@@ -162,7 +165,7 @@ export function createLearningDialog(store, {
       case "payment-options":
         requireThat(mayBuy, purchaseDenied);
         clear();
-        return screen((simulatedPayment ? "Тестовая оплата: деньги не списываются.\n\n" : "") + "У вас есть промокод АМД?", [button("Ввести промокод", "promo"), button("Нет промокода", "checkout")], [backToOffer]);
+        return screen((simulatedPayment ? "Тестовая оплата: деньги не списываются.\n\n" : chargeWarning) + "У вас есть промокод АМД?", [button("Ввести промокод", "promo"), button("Нет промокода", "checkout")], [backToOffer]);
       case "promo":
         requireThat(mayBuy, purchaseDenied);
         {

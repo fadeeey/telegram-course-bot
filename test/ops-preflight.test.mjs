@@ -52,3 +52,18 @@ test('preflight permits local transport only in staging', async () => {
     contract.environment = 'staging'; contract.telegramApi = 'untrusted'; await save(); await assert.rejects(preflight(args));
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('live-test preflight requires staging contract and protected valid configuration', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ops-live-'));
+  try {
+    const contentDir = join(dir, 'content'); await mkdir(contentDir); await writeFile(join(contentDir, 'lesson.pdf'), 'synthetic');
+    const c = { version: 1, environment: 'staging', bot: { id: 1, username: 'test_bot' }, courseMode: 'learning', paymentMode: 'paykeeper-live-test', stateDir: '/var/lib/telegram-bot', contentRoot: '/app/course-media', content: [{ path: 'lesson.pdf', sha256: createHash('sha256').update('synthetic').digest('hex') }] };
+    const contractFile = join(dir, 'contract.json'), secretFile = join(dir, 'bot.env'); await writeFile(contractFile, JSON.stringify(c));
+    const valid = 'LEARNING_PAYMENT_MODE=paykeeper-live-test\nPAYKEEPER_LIVE_TEST_CONFIRMED=1\nPAYKEEPER_LIVE_TEST_TELEGRAM_ID=11\nPAYKEEPER_TERMINAL_MODE=live\nPAYKEEPER_FISCAL_PROFILE=service_full_no_vat\nPAYKEEPER_TERMINAL_URL=https://merchant.example/\nPAYKEEPER_API_LOGIN=fixture\nPAYKEEPER_API_PASSWORD=fixture\n';
+    const args = { image: `ghcr.io/example/bot@sha256:${'a'.repeat(64)}`, registry: 'ghcr.io/example/bot', contractFile, contentDir, environment: 'staging', secretFile };
+    await writeFile(secretFile, valid); assert.equal((await preflight(args)).paymentMode, 'paykeeper-live-test');
+    await writeFile(secretFile, valid + 'PAYKEEPER_SANDBOX_CONFIRMED=1\n'); await assert.rejects(preflight(args));
+    await writeFile(secretFile, valid.replace('PAYKEEPER_LIVE_TEST_TELEGRAM_ID=11', 'PAYKEEPER_LIVE_TEST_TELEGRAM_ID=0')); await assert.rejects(preflight(args));
+    c.environment = 'production'; await writeFile(contractFile, JSON.stringify(c)); await assert.rejects(preflight({ ...args, environment: 'production' }));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

@@ -12,6 +12,7 @@ export function paymentAmount(value) {
 
 export function paykeeperClient(options, fetcher = fetch) { return createClient(options, fetcher, false); }
 export function paykeeperLearningSandboxClient(options, fetcher = fetch) { return createClient(options, fetcher, false, false, true); }
+export function paykeeperLearningLiveTestClient(options, fetcher = fetch) { return createClient(options, fetcher, false, false, true); }
 export function demoGateway(method = "sbp") {
   if (method === "sbp") return "sbp_testgw";
   if (method === "card") return "testgw";
@@ -27,7 +28,7 @@ function createClient({ terminal, login, password, timeZone = "Europe/Moscow", b
   const base = new URL(terminal);
   if (base.protocol !== "https:" || base.username || base.password || base.pathname !== "/" || base.search || base.hash ||
       (!demo && ["demo.paykeeper.ru", "testgw.paykeeper.ru"].includes(base.hostname)) || !login || !password) {
-    throw new Error("Укажите выделенный тестовый терминал и API-доступ PayKeeper.");
+    throw new Error("Укажите выделенный терминал и API-доступ PayKeeper.");
   }
   if (fiscalProfile !== undefined && (!learningSandbox || fiscalProfile !== "service_full_no_vat")) throw new Error("Проверьте фискальный профиль PayKeeper.");
   if (learningSandbox && pstype && !/^[A-Za-z0-9_-]{1,64}$/.test(pstype)) throw new Error("Проверьте метод оплаты PayKeeper.");

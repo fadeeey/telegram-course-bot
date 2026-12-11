@@ -2,15 +2,22 @@ import { createHash } from 'node:crypto';
 import { lstat, readFile, realpath, readdir } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { parseEnv } from 'node:util';
+import { validateLiveTest } from '../../src/runtime/live-test.mjs';
 
-export async function preflight({ image, registry, contractFile, contentDir, environment }) {
+export async function preflight({ image, registry, contractFile, contentDir, environment, secretFile }) {
   if (!['staging', 'production'].includes(environment)) throw Error('invalid environment');
   if (!/^ghcr\.io\/[a-z0-9._/-]+$/.test(registry) || !new RegExp(`^${registry.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@sha256:[a-f0-9]{64}$`).test(image)) throw Error('image is not an allowed immutable digest');
   const contract = JSON.parse(await readFile(contractFile, 'utf8'));
   if (contract.version !== 1 || contract.environment !== environment || contract.stateDir !== '/var/lib/telegram-bot' || contract.contentRoot !== '/app/course-media' || !Array.isArray(contract.content) || !contract.content.length) throw Error('contract mismatch');
   if (![undefined, 'cloud', 'local'].includes(contract.telegramApi) || (contract.telegramApi === 'local' && environment !== 'staging')) throw Error('unapproved Telegram transport');
   if (!contract.bot || !Number.isSafeInteger(contract.bot.id) || contract.bot.id <= 0 || !/^[A-Za-z0-9_]{5,32}$/.test(contract.bot.username || '')) throw Error('invalid bot identity');
-  if (contract.courseMode !== 'learning' || !(contract.paymentMode === 'sandbox' || (environment === 'staging' && contract.paymentMode === 'simulated'))) throw Error('unapproved mode');
+  if (contract.courseMode !== 'learning' || !(contract.paymentMode === 'sandbox' || (environment === 'staging' && ['simulated', 'paykeeper-live-test'].includes(contract.paymentMode)))) throw Error('unapproved mode');
+  if (contract.paymentMode === 'paykeeper-live-test') {
+    if (!secretFile) throw Error('missing live payment configuration');
+    const env = parseEnv(await readFile(secretFile, 'utf8'));
+    validateLiveTest(contract, env);
+  }
   const root = await realpath(contentDir), seen = new Set();
   for (const entry of contract.content) {
     if (!entry || typeof entry.path !== 'string' || isAbsolute(entry.path) || !/^[a-f0-9]{64}$/.test(entry.sha256) || seen.has(entry.path)) throw Error('invalid content entry');

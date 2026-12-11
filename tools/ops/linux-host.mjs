@@ -99,7 +99,7 @@ export function createLinuxPort({ config: c, environment, run = execFile }) {
       }
     },
     async recordStagingEvidence(candidate, paymentMode) {
-      if (!['sandbox', 'simulated'].includes(paymentMode)) throw Error('missing verified payment mode'); if (paymentMode === 'simulated') return true;
+      if (!['sandbox', 'simulated', 'paykeeper-live-test'].includes(paymentMode)) throw Error('missing verified payment mode'); if (['simulated', 'paykeeper-live-test'].includes(paymentMode)) return true;
       await writeFile(join(c.directory, `staging-${candidate.runId}.json`), JSON.stringify({ version: 1, runId: candidate.runId, digest: candidate.digest, sequence: candidate.sequence, paymentMode }) + '\n', { mode: 0o600, flag: 'wx' }); return true;
     },
     async verifyStagingEvidence(candidate) {

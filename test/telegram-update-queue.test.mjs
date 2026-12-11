@@ -129,3 +129,12 @@ test('earlier inbox schema migrates without losing pending updates', async () =>
   const q = f.open(); try { assert.equal(q.offset(), 2); const seen = []; q.start(async u => seen.push(u.update_id)); await until(() => q.count() === 0); assert.deepEqual(seen, [1]); }
   finally { await q.stop(); q.close(); rmSync(f.dir, { recursive: true, force: true }); }
 });
+
+test('accepted update filter advances offset without persisting other chats', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'queue-filter-'));
+  try {
+    const q = openUpdateQueue(join(dir, 'queue.sqlite'), 123, 0, { acceptUpdate: u => u.message?.chat?.id === 11 });
+    q.accept([update(1, 11), update(2, 22)]);
+    assert.equal(q.offset(), 3); assert.equal(q.count(), 1); q.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
