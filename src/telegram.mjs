@@ -328,7 +328,7 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
         const input = match[3];
         const invitation = action === "start" && /^child_([A-Za-z0-9_-]{32})$/.exec(input);
         if (invitation) return sendCommand(message.chat.id, "child-start", invitation[1], context);
-        const link = action === "start" && /^go_(course|help|habits|settings|tickets)$/.exec(input);
+        const link = action === "start" && /^go_(course|help|habits|settings|tickets|training)$/.exec(input);
         if (link) return sendCommand(message.chat.id, link[1], undefined, context);
         const block = action === "start" && /^go_block_([A-Za-z0-9_-]{1,55})$/.exec(input);
         if (block) return sendCommand(message.chat.id, "deep-block:" + block[1], undefined, context);

@@ -47,7 +47,7 @@ const rulesText = `Как проходить курс 🎿
 export function purchaseCompleteScreen(store, member, canEdit = true) {
   return screen("Что дальше?\nРоль вашего аккаунта: " + roleNames[member.buyer_role] + ".",
     [button(member.buyer_role === "athlete" ? "Начать курс" : "Начать на этом аккаунте", member.buyer_role === "athlete" ? "block:" + store.curriculum(member.id).lessons[0].id : "course", "primary")],
-    canEdit && [button("Указать расписание тренировок", "training")],
+    canEdit && [button("📅 Настроить тренировки", "training")],
     [button(member.buyer_role === "athlete" ? "Пригласить родителя" : "Пригласить спортсмена", "family:purchase")], [button("Подтверждения", "receipts"), menu]);
 }
 

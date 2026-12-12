@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { button, course, menu, migrate, requireThat, screen } from "./ui.mjs";
-import { parseTime, showTime, validZone } from "./time.mjs";
+import { parseTime, showTime, validZone, zoneLabel } from "./time.mjs";
 
+const cities = [["Москва", "Europe/Moscow"], ["Екатеринбург", "Asia/Yekaterinburg"], ["Новосибирск", "Asia/Novosibirsk"], ["Владивосток", "Asia/Vladivostok"]];
 const days = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 const segmenter = new Intl.Segmenter("ru");
 const profileButton = button("Профиль", "profile");
@@ -39,7 +40,7 @@ export function createProfiles(store, access) {
     const enrollment = editable(id);
     const normalized = field === "zone" ? validZone(value) : value === null ? null : normalizeName(value);
     requireThat(normalized !== undefined, field === "zone"
-      ? "Укажите часовой пояс, например Europe/Moscow или Asia/Yekaterinburg."
+      ? "Укажите смещение, например +3, UTC+05:30 или -4, либо часовой пояс Europe/Moscow."
       : "Введите имя до 50 символов, например Саша или Жан-Люк. Допустимы буквы, пробелы, дефис, апостроф и точка.");
     if (field === "zone") store.run("UPDATE participants SET zone=?,version=version+1,updated_at=? WHERE enrollment_id=? AND zone IS NOT ?", normalized, store.now(), enrollment, normalized);
     else store.run("UPDATE participants SET name=?,preferred=?,version=version+1,updated_at=? WHERE enrollment_id=? AND (name IS NOT ? OR preferred IS NOT ?)", normalized, normalized, store.now(), enrollment, normalized, normalized);
@@ -78,7 +79,8 @@ export function createProfiles(store, access) {
     const schedule = slots(enrollment);
     const page = Math.min(Math.max(0, requestedPage), Math.max(0, Math.ceil(schedule.length / 10) - 1));
     const origin = back === "profile" ? "p" : "s";
-    return screen("Расписание тренировок\nЧасовой пояс: " + profile(enrollment).zone + (schedule.length ? "" : "\nМожно добавить тренировки позже."),
+    return screen("Расписание тренировок\nЧасовой пояс: " + zoneLabel(profile(enrollment).zone, store.now()) + (schedule.length ? "" : "\nДобавьте день и время, например Пн 17:30–19:00. Можно вернуться позже."),
+      [button("Часовой пояс", "profile:zone:training")],
       [button("Добавить тренировку", "train:add:" + page + ":" + origin, "primary")],
       ...schedule.slice(page * 10, page * 10 + 10).map((slot) => [button(describe(slot), "train:item:" + slot.id + ":" + page + ":" + origin)]),
       [page > 0 ? button("Предыдущая", "train:page:" + (page - 1) + ":" + origin) : null,
@@ -88,7 +90,7 @@ export function createProfiles(store, access) {
   const profileScreen = (enrollment) => {
     const current = profile(enrollment);
     return screen("Профиль участника\n\nИмя спортсмена: " +
-      (current.preferred || current.name || "не указано") + "\nЧасовой пояс: " + current.zone,
+      (current.preferred || current.name || "не указано") + "\nЧасовой пояс: " + zoneLabel(current.zone, store.now()),
       [button("Изменить имя спортсмена", "profile:name")],
       [button("Часовой пояс", "profile:zone"), training], [button("Назад", "settings"), course]);
   };
@@ -96,8 +98,8 @@ export function createProfiles(store, access) {
     if (!["profile", "training", "training:profile"].includes(action) && !/^(?:profile|train):/.test(action) &&
       !(action === "input" && /^(?:profile|train):/.test(form?.kind ?? ""))) return;
     const enrollment = editable(id);
-    if (action === "profile") return profileScreen(enrollment);
-    if (action === "training" || action === "training:profile") return trainingScreen(enrollment, 0, action === "training:profile" ? "profile" : "settings");
+    if (action === "profile") { clear(); return profileScreen(enrollment); }
+    if (action === "training" || action === "training:profile") { clear(); return trainingScreen(enrollment, 0, action === "training:profile" ? "profile" : "settings"); }
     const contextOf = f => ({slotId:f.slotId, page:f.page??0, origin:f.origin === "p" ? "p" : "s"});
     if (action === "train:back") {
       if (form?.kind === "train:day") { const {slotId,page,origin}=contextOf(form); clear(); if(slotId){const slot=slots(enrollment).find(s=>s.id===slotId);if(slot)return screen(describe(slot),[button("Изменить","train:edit:"+slotId+":"+page+":"+origin),button("Удалить","train:remove:"+slotId+":"+page+":"+origin,"danger")],[button("Назад","train:page:"+page+":"+origin)]);}return trainingScreen(enrollment,page,origin==="p"?"profile":"settings"); }
@@ -113,6 +115,36 @@ export function createProfiles(store, access) {
     if (action === "profile:cancel") {
       clear();
       return profileScreen(enrollment);
+    }
+    const zoneScreen = (origin) => screen("Выберите город или введите смещение от UTC. Местное время тренировок не изменится.\nСейчас: " + zoneLabel(profile(enrollment).zone, store.now()),
+      ...cities.map(([name, zone], index) => [button(name + " · " + zoneLabel(zone, store.now()).split(" (")[1].slice(0, -1), "profile:zone:city:" + index)]),
+      [button("Ввести смещение вручную", "profile:zone:manual")], [button("Позже", origin === "training" ? "training" : "profile")]);
+    const zoneConfirm = (zone, origin) => screen("Сохранить часовой пояс " + zoneLabel(zone, store.now()) + "?", [button("Сохранить", "profile:zone:save", "success")], [button("Назад", "profile:zone:" + origin)]);
+    if (action === "profile:zone" || action === "profile:zone:training" || action === "profile:zone:profile") {
+      const origin = action.endsWith(":training") ? "training" : "profile";
+      begin("profile:zone:choose", { origin });
+      return zoneScreen(origin);
+    }
+    if (/^profile:zone:city:[0-3]$/.test(action) && form?.kind === "profile:zone:choose") {
+      const zone = cities[Number(action.at(-1))][1], origin = form.origin;
+      begin("profile:zone:confirm", { zone, origin });
+      return zoneConfirm(zone, origin);
+    }
+    if (action === "profile:zone:manual" && form?.kind === "profile:zone:choose") {
+      begin("profile:zone:manual", { origin: form.origin });
+      return screen("Введите смещение, например +3, UTC+05:30 или -4. Оно фиксировано и не меняется при переходе на летнее время. Можно также ввести часовой пояс, например Europe/Moscow.", [button("Назад", "profile:zone:" + form.origin)]);
+    }
+    if (action === "input" && form?.kind === "profile:zone:manual") {
+      const zone = validZone(input?.trim());
+      requireThat(zone !== undefined, "Укажите смещение, например +3, UTC+05:30 или -4, либо часовой пояс Europe/Moscow.");
+      const origin = form.origin;
+      begin("profile:zone:confirm", { zone, origin });
+      return zoneConfirm(zone, origin);
+    }
+    if (action === "profile:zone:save" && form?.kind === "profile:zone:confirm") {
+      saveField(id, "zone", form.zone);
+      const origin = form.origin; clear();
+      return origin === "training" ? trainingScreen(enrollment) : profileScreen(enrollment);
     }
     if (/^profile:(name|preferred|zone)$/.test(action)) {
       const field = action.split(":")[1];
