@@ -61,7 +61,7 @@ export function createLearningApplication(path, {
       }
       const ready = invoice.invoice && invoice.expires_at > store.now();
       const showCheck = invoice && (invoice.issue_error || store.now() - invoice.created_at >= 90_000);
-      return screen(ready ? (payment.mode === "demo-preview" ? (payment.method === "card" ? "Тестовая карта PayKeeper, 10 ₽ условно. На шлюзе используйте заполненные тестовые данные, пройдите капчу и завершите оплату. После подтверждения бот пришлёт уведомление и откроет курс." : "Тестовый СБП, 10 ₽ условно. На шлюзе пройдите капчу и завершите оплату. После подтверждения бот откроет курс.") : payment.mode === "paykeeper-live-test" ? "Реальная оплата: будут списаны 100 ₽. Выберите способ оплаты на странице счёта. После подтверждения бот откроет курс." : "Счёт готов. После подтверждения оплаты бот пришлёт сообщение и откроет курс.") : (invoice?.issue_error && invoice.issue_attempted ? "Статус счёта уточняется. Если ссылка не появится, обратитесь в поддержку: повторное создание не выполняется." : "Счёт готовится и проверяется. Бот пришлёт ссылку, когда она будет готова."),
+      return screen(ready ? (payment.mode === "demo-preview" ? (payment.method === "card" ? "Тестовая карта PayKeeper, 10 ₽ условно. На шлюзе используйте заполненные тестовые данные, пройдите капчу и завершите оплату. После подтверждения бот пришлёт уведомление и откроет курс." : "Тестовый СБП, 10 ₽ условно. На шлюзе пройдите капчу и завершите оплату. После подтверждения бот откроет курс.") : "Счёт готов. После подтверждения оплаты бот пришлёт сообщение и откроет курс.") : (invoice?.issue_error && invoice.issue_attempted ? "Статус счёта уточняется. Если ссылка не появится, обратитесь в поддержку: повторное создание не выполняется." : "Счёт готовится и проверяется. Бот пришлёт ссылку, когда она будет готова."),
         ready && [{ text: "Перейти к оплате", url: invoice.url }],
         showCheck && [button("Проверить оплату", "provider-" + role + ":" + orderId)],
         [button("Назад", "order-view:" + orderId)], [menu]);
@@ -93,13 +93,16 @@ export function createLearningApplication(path, {
             if (job.kind === "payment-invoice") {
               const invoice = store.one("SELECT i.* FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id WHERE i.order_id=? AND i.owner_id=? AND i.invoice IS NOT NULL AND i.expires_at>? AND o.expires_at>? AND o.status='pending' AND o.buyer_id=i.owner_id AND o.amount=i.amount AND i.currency='RUB' AND o.buyer_role=i.buyer_role", job.data.order_id, job.recipient, store.now(), store.now());
               if (!invoice) return;
-              return { text: payment?.mode === "paykeeper-live-test" ? "Реальная оплата: будут списаны 100 ₽. После подтверждения бот откроет курс." : "Счёт готов. После оплаты бот откроет курс.", reply_markup: { inline_keyboard: [[{ text: "Перейти к оплате", url: invoice.url }]] } };
+              return { text: "Счёт готов. После оплаты бот откроет курс.", reply_markup: { inline_keyboard: [[{ text: "Перейти к оплате", url: invoice.url }], [button("Статус счёта", "provider-" + invoice.buyer_role + ":" + invoice.order_id)]] } };
             }
             if (job.kind === "payment") {
               const order = store.one("SELECT * FROM orders WHERE id=? AND buyer_id=? AND status='paid'", job.data.order_id, job.recipient);
               const access = family.access(job.recipient);
               if (!order || !access || access.order_id !== order.id || access.role === "locked") return;
-              return { text: simulatedPayment ? "Тестовая оплата: списания не было. Доступ к курсу открыт." : "Доступ к курсу открыт", reply_markup: username && { inline_keyboard: [[{ text: "Открыть курс", url: "https://t.me/" + username + "?start=go_course" }]] } };
+              return { text: simulatedPayment ? "Тестовая оплата: списания не было. Доступ к курсу открыт." : "Доступ к курсу открыт", reply_markup: username && { inline_keyboard: [
+                [{ text: "Открыть курс", url: "https://t.me/" + username + "?start=go_course" }],
+                ...(["athlete", "shared"].includes(access.role) ? [[{ text: "📅 Настроить тренировки", url: "https://t.me/" + username + "?start=go_training" }]] : []),
+              ] } };
             }
             if (job.kind === "reply") {
               const reply = support.preparation(job);

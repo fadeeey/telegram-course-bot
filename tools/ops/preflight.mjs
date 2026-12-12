@@ -20,7 +20,7 @@ export async function preflight({ image, registry, contractFile, contentDir, env
   }
   const root = await realpath(contentDir), seen = new Set();
   for (const entry of contract.content) {
-    if (!entry || typeof entry.path !== 'string' || isAbsolute(entry.path) || !/^[a-f0-9]{64}$/.test(entry.sha256) || seen.has(entry.path)) throw Error('invalid content entry');
+    if (!entry || typeof entry.path !== 'string' || isAbsolute(entry.path) || entry.path.split('/').some(x => !x || x === '.' || x === '..') || !/^[a-f0-9]{64}$/.test(entry.sha256) || seen.has(entry.path)) throw Error('invalid content entry');
     seen.add(entry.path);
     const path = resolve(root, entry.path), rel = relative(root, path);
     if (!rel || rel === '..' || rel.startsWith(`..${sep}`)) throw Error('content path escapes root');
@@ -31,6 +31,10 @@ export async function preflight({ image, registry, contractFile, contentDir, env
     for await (const chunk of createReadStream(path)) h.update(chunk);
     const hash = h.digest('hex');
     if (hash !== entry.sha256) throw Error('content hash mismatch');
+  }
+  for (const name of seen) {
+    const match = /^covers\/(lesson-[1-6])\.jpg$/.exec(name);
+    if (match && !seen.has(`${match[1]}.mp4`)) throw Error('cover has no declared lesson');
   }
   async function checkAll(dir, prefix = '') {
     for (const e of await readdir(dir, { withFileTypes: true })) {

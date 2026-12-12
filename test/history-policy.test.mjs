@@ -42,10 +42,11 @@ test('deep links use guarded actions and reject malformed identifiers', async ()
     learning:true, courseFlow:async(_id,action)=>{actions.push(action);return {text:'ok'};}
   });
   const send=(text,update_id)=>handle({update_id,message:{chat:{id:1,type:'private'},from:{id:1},text}});
+  await send('/start go_training',4);
   await send('/start go_block_lesson-2',1);
   await send('/start go_ticket_12345678-1234-1234-1234-123456789abc',2);
   await send('/start go_block_'+ 'a'.repeat(56),3);
-  assert.deepEqual(actions,['deep-block:lesson-2','support-ticket:12345678-1234-1234-1234-123456789abc','start']);
+  assert.deepEqual(actions,['training','deep-block:lesson-2','support-ticket:12345678-1234-1234-1234-123456789abc','start']);
 });
 
 test('worker sends durable payment notice only while buyer retains paid access', async () => {

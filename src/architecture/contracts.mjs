@@ -34,8 +34,8 @@ const purchaseMachine = machines.find(machine => machine.id === 'purchase');
 Object.assign(purchaseMachine, {
   mode:'executable', initial:'pending',
   states:[{id:'pending',waitingFor:'payment or expiration'}, {id:'paid',waitingFor:'provider reconciliation'},
-    ...['cancelled','expired','refunded'].map(id=>({id,terminal:true}))],
-  transitions:[['pending','paid','payment'],['pending','cancelled','cancel'],['pending','expired','expiry'],['paid','refunded','refund']]
+    {id:'expired',waitingFor:'provider reconciliation'}, ...['cancelled','refunded'].map(id=>({id,terminal:true}))],
+  transitions:[['pending','paid','payment'],['pending','cancelled','cancel'],['pending','expired','expiry'],['expired','paid','late_payment'],['paid','refunded','refund']]
     .map(([from,to,event])=>({id:`purchase-${event}`,from,to,eventId:`purchase_${event}`,ruleIds:[],effects:[`set-status:${to}`]})),
   transition(from,to) { return this.transitions.find(t=>t.from===from && t.to===to); },
 });

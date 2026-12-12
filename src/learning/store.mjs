@@ -159,6 +159,7 @@ export function openLearningStore(path, { now = Date.now, secret, config = {} } 
         // Cancellation and the new reservation are one transaction. An invalid code leaves the old order usable.
         transitionOrder(current, 'cancelled');
       } else if (current) return current;
+      if (one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='learning_provider_invoices'") && one("SELECT 1 FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id WHERE i.owner_id=? AND o.status IN ('expired','cancelled') AND i.payment_id IS NULL AND i.resolution<>'closed_unpaid' AND (i.invoice IS NOT NULL OR i.issue_attempted=1) LIMIT 1", buyerId)) fail('provider_unresolved');
       const selected = snapshotFor(code ? promo(buyerId, code) : undefined);
       if (snapshot && snapshot !== selected.snapshot) fail('stale_offer');
       const id = randomUUID();
@@ -189,10 +190,16 @@ export function openLearningStore(path, { now = Date.now, secret, config = {} } 
       if (Object.hasOwn(options, 'paymentId') && !one('SELECT id FROM payments WHERE order_id=? AND id=?', orderId, `${config.environment}:${paymentId}`)) fail('payment_conflict');
       return one('SELECT * FROM enrollments WHERE order_id=?', orderId);
     }
-    if (order.status !== 'pending') fail('order_inactive');
+    if (order.status !== 'pending' && !(options.verifiedExpired === true && order.status === 'expired')) fail('order_inactive');
+    if (order.status === 'expired' && one("SELECT id FROM orders WHERE buyer_id=? AND id<>? AND status IN ('pending','paid')", buyerId, orderId)) fail('payment_conflict');
     if (!validBuyerRole(order.buyer_role)) fail("buyer_role_required");
     if (expectedRole && order.buyer_role !== expectedRole) fail("buyer_role_changed");
     if (joined(buyerId)) fail('athlete_already_joined');
+    if (order.status === 'expired' && order.promo_id) {
+      const p = one('SELECT use_limit FROM promo_codes WHERE id=?', order.promo_id);
+      const used = one("SELECT count(*) n FROM orders WHERE promo_id=? AND id<>? AND (status='paid' OR (status='pending' AND expires_at>?))", order.promo_id, order.id, now()).n;
+      if (!p || used >= p.use_limit) fail('promo_exhausted');
+    }
     if (one('SELECT * FROM payments WHERE id=?', `${config.environment}:${paymentId}`)) fail('payment_conflict');
     const id = randomUUID();
     run('INSERT INTO payments VALUES(?,?,?,?)', `${config.environment}:${paymentId}`, orderId, config.environment, now());

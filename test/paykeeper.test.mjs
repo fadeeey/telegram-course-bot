@@ -93,3 +93,28 @@ test('receipt requires exact payment, successful sale and validated key from aut
     assert.equal(await client.receipt({ paymentId: '55', amount: 1000, createdAt: 1700000000000, now: 1700000000000 }), undefined);
   }
 });
+
+
+test('merchant wall-clock parsing rejects invalid and ambiguous timestamps', async () => {
+  const { providerInstant } = await import('../src/paykeeper.mjs');
+  assert.equal(providerInstant('2026-12-12 15:00:00', 'Europe/Moscow'), Date.parse('2026-12-12T12:00:00Z'));
+  assert.equal(providerInstant('2026-10-25 02:30:00', 'Europe/Berlin'), undefined);
+  assert.equal(providerInstant('2026-02-30 12:00:00', 'Europe/Moscow'), undefined);
+});
+
+test('HTTP 200 provider failure is sanitized', async () => {
+  const { paykeeperLearningSandboxClient } = await import('../src/paykeeper.mjs');
+  const client = paykeeperLearningSandboxClient({ terminal: 'https://sandbox.example', login: 'x', password: 'y' }, async () => ({ ok: true, json: async () => ({ result: 'fail', msg: 'sensitive detail' }) }));
+  await assert.rejects(client.payment('55'), error => error.status === 503 && !error.message.includes('sensitive'));
+});
+
+
+test('provider capture is within the exact issued invoice window in the merchant zone', async () => {
+  const { paykeeperLearningSandboxClient } = await import('../src/paykeeper.mjs');
+  const client = paykeeperLearningSandboxClient({ terminal: 'https://sandbox.example', login: 'x', password: 'y', timeZone: 'Europe/Moscow' });
+  const invoice = { created_at: Date.parse('2026-12-12T12:00:00Z'), expires_at: Date.parse('2026-12-12T12:30:00Z') };
+  const snapshot = { created_datetime: '2026-12-12 15:00:01', expiry_datetime: '2026-12-12 15:30:00' };
+  assert.equal(client.timelyPayment({ obtain_datetime: '2026-12-12 15:29:59' }, invoice, snapshot), true);
+  assert.equal(client.timelyPayment({ obtain_datetime: '2026-12-12 15:30:00' }, invoice, snapshot), false);
+  assert.equal(client.timelyPayment({ obtain_datetime: '2026-12-12 15:29:59' }, invoice, { ...snapshot, expiry_datetime: '2026-12-12 15:31:00' }), false);
+});

@@ -13,7 +13,30 @@ function formatter(zone) {
   return formatters.get(zone);
 }
 
+// Fixed offsets are stored canonically so they never depend on the host's time zone.
+export function fixedOffset(zone) {
+  if (typeof zone !== "string") return;
+  const match = /^(?:UTC)?([+-])(\d{1,2})(?::([0-5]\d))?$/i.exec(zone.trim());
+  if (!match) return;
+  const hours = Number(match[2]), minutes = Number(match[3] ?? 0);
+  if (hours > 14 || (hours === 14 && minutes !== 0)) return;
+  return (match[1] === "-" ? -1 : 1) * (hours * 60 + minutes);
+}
+
+export function offsetLabel(offset) {
+  const absolute = Math.abs(offset);
+  return `UTC${offset < 0 ? "-" : "+"}${String(Math.floor(absolute / 60)).padStart(2, "0")}:${String(absolute % 60).padStart(2, "0")}`;
+}
+
+export function zoneLabel(zone, epoch) {
+  const fixed = fixedOffset(zone);
+  const offset = fixed ?? Math.round((local(epoch, zone).naive - Math.floor(epoch / minute) * minute) / minute);
+  return fixed === undefined ? `${zone} (${offsetLabel(offset)})` : offsetLabel(offset);
+}
+
 export function validZone(zone) {
+  const offset = fixedOffset(zone);
+  if (offset !== undefined) return offsetLabel(offset);
   if (typeof zone !== "string" || !/^(?:UTC|[A-Za-z_+-]+(?:\/[A-Za-z0-9_+-]+)+)$/.test(zone)) return;
   try { return formatter(zone).resolvedOptions().timeZone; } catch (error) {
     if (!(error instanceof RangeError)) throw error;
@@ -21,7 +44,8 @@ export function validZone(zone) {
 }
 
 export function local(epoch, zone) {
-  const values = Object.fromEntries(formatter(zone).formatToParts(epoch).map(({ type, value }) => [type, value]));
+  const offset = fixedOffset(zone);
+  const values = Object.fromEntries(formatter(offset === undefined ? zone : "UTC").formatToParts(offset === undefined ? epoch : epoch + offset * minute).map(({ type, value }) => [type, value]));
   const date = values.year + "-" + values.month + "-" + values.day;
   const clock = Number(values.hour) * 60 + Number(values.minute);
   const start = Date.parse(date + "T00:00:00Z");
@@ -34,6 +58,8 @@ export function addDays(date, count) {
 
 export function instant(date, clock, zone) {
   const start = Date.parse(date + "T00:00:00Z") + clock * minute;
+  const fixed = fixedOffset(zone);
+  if (fixed !== undefined) return start - fixed * minute;
   const offsets = [...new Set([-day, 0, day].map((delta) => local(start + delta, zone).naive - start - delta))];
   // At a repeated wall time choose the earlier instant; advance past a missing time.
   for (let wall = start; wall <= start + day; wall += minute) {
@@ -44,7 +70,10 @@ export function instant(date, clock, zone) {
 }
 
 export const showTime = (clock) => String(Math.floor(clock / 60) % 24).padStart(2, "0") + ":" + String(clock % 60).padStart(2, "0");
-export const showDate = (epoch, zone) => new Intl.DateTimeFormat("ru-RU", { timeZone: zone, dateStyle: "medium", timeStyle: "short" }).format(epoch);
+export const showDate = (epoch, zone) => {
+  const offset = fixedOffset(zone);
+  return new Intl.DateTimeFormat("ru-RU", { timeZone: offset === undefined ? zone : "UTC", dateStyle: "medium", timeStyle: "short" }).format(offset === undefined ? epoch : epoch + offset * minute);
+};
 export function parseTime(text) {
   const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(text ?? "");
   return match ? Number(match[1]) * 60 + Number(match[2]) : undefined;

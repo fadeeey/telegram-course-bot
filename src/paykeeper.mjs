@@ -10,6 +10,20 @@ export function paymentAmount(value) {
   return Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
 }
 
+// A wall-clock value is accepted only when it maps to exactly one merchant-zone instant.
+export function providerInstant(value, timeZone = "Europe/Moscow") {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value)) return;
+  const naive = Date.parse(value.replace(" ", "T") + "Z");
+  if (!Number.isFinite(naive) || new Date(naive).toISOString().slice(0, 19).replace("T", " ") !== value) return;
+  const format = new Intl.DateTimeFormat("sv-SE", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+  const offsets = new Set([-86400000, 0, 86400000].map(delta => {
+    const epoch = naive + delta;
+    return Date.parse(format.format(epoch).replace(" ", "T") + "Z") - epoch;
+  }));
+  const candidates = [...offsets].map(offset => naive - offset).filter(epoch => format.format(epoch) === value);
+  return candidates.length === 1 ? candidates[0] : undefined;
+}
+
 export function paykeeperClient(options, fetcher = fetch) { return createClient(options, fetcher, false); }
 export function paykeeperLearningSandboxClient(options, fetcher = fetch) { return createClient(options, fetcher, false, false, true); }
 export function paykeeperLearningLiveTestClient(options, fetcher = fetch) { return createClient(options, fetcher, false, false, true); }
@@ -47,7 +61,9 @@ function createClient({ terminal, login, password, timeZone = "Europe/Moscow", b
         headers: { authorization, accept: "application/json" }, redirect: "error", credentials: "omit", signal: AbortSignal.timeout(5000),
       });
       if (!response.ok) throw new Error();
-      return await response.json();
+      const value = await response.json();
+      if (value && !Array.isArray(value) && value.result === "fail") throw new Error();
+      return value;
     } catch {
       throw new AppError(503, "PayKeeper временно не подтвердил запрос.");
     }
@@ -65,6 +81,14 @@ function createClient({ terminal, login, password, timeZone = "Europe/Moscow", b
   }
 
   return {
+    timelyPayment(payment, invoice, snapshot) {
+      const issued = providerInstant(snapshot?.created_datetime, timeZone);
+      const expiry = providerInstant(snapshot?.expiry_datetime, timeZone);
+      const at = providerInstant(payment?.obtain_datetime, timeZone);
+      return issued !== undefined && expiry !== undefined && at !== undefined &&
+        issued >= Math.floor(invoice.created_at / 1000) * 1000 && issued < expiry &&
+        expiry === Math.floor(invoice.expires_at / 1000) * 1000 && at >= issued && at < expiry;
+    },
     async createInvoice(invoice) {
       let token;
       try {

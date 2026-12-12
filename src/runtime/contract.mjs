@@ -40,6 +40,8 @@ export function loadContract(env = process.env) {
   const root = realpathSync(c.contentRoot), seen = new Set();
   for (const item of c.content) {
     if (typeof item.path !== 'string' || isAbsolute(item.path) || item.path.split('/').some(x => !x || x === '.' || x === '..') || !/^[a-f0-9]{64}$/.test(item.sha256 ?? '') || seen.has(item.path)) fail();
+    let cursor = root;
+    for (const part of item.path.split('/')) { cursor = join(cursor, part); if (lstatSync(cursor).isSymbolicLink()) fail(); }
     const path = realpathSync(resolve(root, item.path));
     if (!inside(root, path) || !statSync(path).isFile() || sha256File(path) !== item.sha256) fail();
     seen.add(item.path);
@@ -68,7 +70,22 @@ export function bindVerifiedMedia(contract, media) {
     const name = relative(root, path).split(sep).join('/');
     const digest = declared.get(name);
     if (!inside(root, path) || !digest || sha256File(path) !== digest) fail();
-    media.set(key, { ...asset, fingerprint: 'sha256:' + digest });
+    const coverName = asset.type === 'video' && /^lesson-[1-6]$/.test(key) ? `covers/${key}.jpg` : null;
+    const coverDigest = declared.get(coverName);
+    let cover;
+    if (coverDigest) {
+      const coverPath = resolve(root, coverName);
+      let cursor = root;
+      for (const part of coverName.split('/')) { cursor = join(cursor, part); if (lstatSync(cursor).isSymbolicLink()) fail(); }
+      const resolved = realpathSync(coverPath);
+      if (!inside(root, resolved) || !statSync(resolved).isFile() || sha256File(resolved) !== coverDigest) fail();
+      cover = { path: resolved, sha256: coverDigest };
+    }
+    media.set(key, { ...asset, fingerprint: 'sha256:' + digest, ...(cover ? { cover } : {}) });
+  }
+  for (const [name] of declared) {
+    const match = /^covers\/(lesson-[1-6])\.jpg$/.exec(name);
+    if (match && (!media.has(match[1]) || media.get(match[1]).type !== 'video')) fail();
   }
   return media;
 }

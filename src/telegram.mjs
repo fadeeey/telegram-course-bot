@@ -176,14 +176,29 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
       }
       return sent;
     }
-    const options = { caption, ...(type === "video" ? { supports_streaming: true, ...asset?.video } : {}) };
+    const cover = type === "video" ? asset?.cover : undefined;
+    const options = { caption, ...(type === "video" ? { supports_streaming: true, ...asset?.video, ...(cover ? { cover: "attach://course_cover" } : {}) } : {}) };
     const content = (file) => message
       ? { media: { type, media: file, ...options } }
       : { [type]: file, ...options };
+    async function prepare(file, uploadVideo = false) {
+      const fields = { ...target, ...content(file) };
+      if (!cover && !uploadVideo) return fields;
+      const upload = new FormData();
+      for (const [key, value] of Object.entries(fields)) {
+        upload.set(key, typeof value === "object" ? JSON.stringify(value) : String(value));
+      }
+      if (cover) upload.set("course_cover", await openAsBlob(cover.path, { type: "image/jpeg" }), "cover.jpg");
+      if (uploadVideo) {
+        const blob = asset ? await openAsBlob(asset.path, { type: type === "video" ? "video/mp4" : "application/pdf" }) : clip === "paid" ? paidDemo : demo;
+        upload.set(clip, blob, asset?.filename ?? clip + ".mp4");
+      }
+      return upload;
+    }
     const fileId = asset ? navigation.file?.(clip, asset.fingerprint) : cachedVideos.get(clip);
     if (fileId) {
       try {
-        return await deliver({ ...target, ...content(fileId) });
+        return await deliver(await prepare(fileId));
       } catch (error) {
         if (error.status !== 400 || error.notModified) throw error;
         if (asset) navigation.forgetFile?.(clip);
@@ -191,15 +206,9 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
       }
     }
     if (localApi && asset && !asset.fixture) {
-      return deliver({ ...target, ...content(pathToFileURL(asset.path).href) }, 180_000);
+      return deliver(await prepare(pathToFileURL(asset.path).href), 180_000);
     }
-    const upload = new FormData();
-    for (const [key, value] of Object.entries({ ...target, ...content("attach://" + clip) })) {
-      upload.set(key, typeof value === "object" ? JSON.stringify(value) : String(value));
-    }
-    const blob = asset ? await openAsBlob(asset.path, { type: type === "video" ? "video/mp4" : "application/pdf" }) : clip === "paid" ? paidDemo : demo;
-    upload.set(clip, blob, asset?.filename ?? clip + ".mp4");
-    return deliver(upload, release ? 180_000 : undefined);
+    return deliver(await prepare("attach://" + clip, true), release ? 180_000 : undefined);
   }
 
   const demoScreen = { clip: "demo", text: "Деморолик для проверки воспроизведения.", reply_markup: demoButtons };
@@ -328,7 +337,7 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
         const input = match[3];
         const invitation = action === "start" && /^child_([A-Za-z0-9_-]{32})$/.exec(input);
         if (invitation) return sendCommand(message.chat.id, "child-start", invitation[1], context);
-        const link = action === "start" && /^go_(course|help|habits|settings|tickets)$/.exec(input);
+        const link = action === "start" && /^go_(course|help|habits|settings|tickets|training)$/.exec(input);
         if (link) return sendCommand(message.chat.id, link[1], undefined, context);
         const block = action === "start" && /^go_block_([A-Za-z0-9_-]{1,55})$/.exec(input);
         if (block) return sendCommand(message.chat.id, "deep-block:" + block[1], undefined, context);
@@ -519,7 +528,7 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
       } else if (liveTest) {
         const { paykeeperLearningLiveTestClient } = await import("./paykeeper.mjs");
         const terminal = process.env.PAYKEEPER_TERMINAL_URL;
-        const client = paykeeperLearningLiveTestClient({ terminal, login: process.env.PAYKEEPER_API_LOGIN, password: process.env.PAYKEEPER_API_PASSWORD, botUsername: bot.username, fiscalProfile });
+        const client = paykeeperLearningLiveTestClient({ terminal, login: process.env.PAYKEEPER_API_LOGIN, password: process.env.PAYKEEPER_API_PASSWORD, botUsername: bot.username, timeZone: process.env.PAYKEEPER_TIMEZONE, fiscalProfile });
         payment = { mode: "paykeeper-live-test", method: "", terminal, client, fiscalProfile, allowedOwner: liveTest.id };
         config = { environment: "paykeeper-live-test", standardPrice: 10000, amdPrice: 10000 };
       } else if (process.env.LEARNING_PAYMENT_MODE && !simulatedPayment) {
