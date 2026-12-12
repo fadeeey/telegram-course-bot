@@ -176,14 +176,29 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
       }
       return sent;
     }
-    const options = { caption, ...(type === "video" ? { supports_streaming: true, ...asset?.video } : {}) };
+    const cover = type === "video" ? asset?.cover : undefined;
+    const options = { caption, ...(type === "video" ? { supports_streaming: true, ...asset?.video, ...(cover ? { cover: "attach://course_cover" } : {}) } : {}) };
     const content = (file) => message
       ? { media: { type, media: file, ...options } }
       : { [type]: file, ...options };
+    async function prepare(file, uploadVideo = false) {
+      const fields = { ...target, ...content(file) };
+      if (!cover && !uploadVideo) return fields;
+      const upload = new FormData();
+      for (const [key, value] of Object.entries(fields)) {
+        upload.set(key, typeof value === "object" ? JSON.stringify(value) : String(value));
+      }
+      if (cover) upload.set("course_cover", await openAsBlob(cover.path, { type: "image/jpeg" }), "cover.jpg");
+      if (uploadVideo) {
+        const blob = asset ? await openAsBlob(asset.path, { type: type === "video" ? "video/mp4" : "application/pdf" }) : clip === "paid" ? paidDemo : demo;
+        upload.set(clip, blob, asset?.filename ?? clip + ".mp4");
+      }
+      return upload;
+    }
     const fileId = asset ? navigation.file?.(clip, asset.fingerprint) : cachedVideos.get(clip);
     if (fileId) {
       try {
-        return await deliver({ ...target, ...content(fileId) });
+        return await deliver(await prepare(fileId));
       } catch (error) {
         if (error.status !== 400 || error.notModified) throw error;
         if (asset) navigation.forgetFile?.(clip);
@@ -191,15 +206,9 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
       }
     }
     if (localApi && asset && !asset.fixture) {
-      return deliver({ ...target, ...content(pathToFileURL(asset.path).href) }, 180_000);
+      return deliver(await prepare(pathToFileURL(asset.path).href), 180_000);
     }
-    const upload = new FormData();
-    for (const [key, value] of Object.entries({ ...target, ...content("attach://" + clip) })) {
-      upload.set(key, typeof value === "object" ? JSON.stringify(value) : String(value));
-    }
-    const blob = asset ? await openAsBlob(asset.path, { type: type === "video" ? "video/mp4" : "application/pdf" }) : clip === "paid" ? paidDemo : demo;
-    upload.set(clip, blob, asset?.filename ?? clip + ".mp4");
-    return deliver(upload, release ? 180_000 : undefined);
+    return deliver(await prepare("attach://" + clip, true), release ? 180_000 : undefined);
   }
 
   const demoScreen = { clip: "demo", text: "Деморолик для проверки воспроизведения.", reply_markup: demoButtons };
