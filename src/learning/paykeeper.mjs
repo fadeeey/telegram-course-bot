@@ -39,6 +39,11 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
   migrate(store, 'paykeeper-paid-reconcile-1', `ALTER TABLE learning_provider_invoices ADD COLUMN next_paid_check_at INTEGER NOT NULL DEFAULT 0; CREATE INDEX learning_provider_paid_check ON learning_provider_invoices(next_paid_check_at) WHERE payment_id IS NOT NULL;`);
   migrate(store, 'paykeeper-contact-1', `CREATE TABLE learning_provider_contacts(ref TEXT PRIMARY KEY REFERENCES learning_provider_invoices(ref) ON DELETE CASCADE, kind TEXT NOT NULL, value TEXT NOT NULL) STRICT;`);
   migrate(store, 'paykeeper-receipt-1', `ALTER TABLE learning_provider_invoices ADD COLUMN receipt_url TEXT; ALTER TABLE learning_provider_invoices ADD COLUMN receipt_next_at INTEGER NOT NULL DEFAULT 0; ALTER TABLE learning_provider_invoices ADD COLUMN receipt_attempts INTEGER NOT NULL DEFAULT 0;`);
+  migrate(store, 'paykeeper-resolution-1', `
+    ALTER TABLE learning_provider_invoices ADD COLUMN resolution TEXT NOT NULL DEFAULT 'unresolved' CHECK(resolution IN ('unresolved','closed_unpaid','review'));
+    ALTER TABLE learning_provider_invoices ADD COLUMN resolution_attempts INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE learning_provider_invoices ADD COLUMN resolution_started_at INTEGER;
+  `);
   const invoiceFor = orderId => store.one('SELECT * FROM learning_provider_invoices WHERE order_id=?', orderId);
   const check = (invoice, paymentId, outcome, status = null, refund = null) => store.run(
     'INSERT INTO learning_provider_checks VALUES(?,?,?,?,?,?,?)', randomUUID(), invoice.ref, paymentId ?? null, outcome, status, refund, store.now());
@@ -164,6 +169,20 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
     if (!invoice || !eligible(invoice) || invoice.owner_id !== owner || !invoice.invoice) return;
     const snapshot = single(await client.invoice(invoice.invoice));
     if (!matches(snapshot, invoice) || snapshot?.id !== invoice.invoice) { store.tx(() => check(invoice, null, 'invoice_mismatch')); return; }
+    if (snapshot.status === 'expired' && (snapshot.paymentid === null || snapshot.paymentid === '') &&
+        (snapshot.paid_datetime == null || snapshot.paid_datetime === '' || snapshot.paid_datetime === 'null') && store.now() >= invoice.expires_at) {
+      store.tx(() => {
+        const current = invoiceFor(orderId);
+        const order = store.one('SELECT * FROM orders WHERE id=?', orderId);
+        if (!current || current.invoice !== snapshot.id || current.payment_id || current.resolution === 'closed_unpaid' ||
+            !order || order.buyer_id !== current.owner_id || order.amount !== current.amount) return;
+        if (order.status === 'pending') store.transitionOrder(order, 'expired');
+        if (!['pending', 'expired', 'cancelled'].includes(order.status)) return;
+        store.run("UPDATE learning_provider_invoices SET resolution='closed_unpaid' WHERE ref=? AND payment_id IS NULL", current.ref);
+        check(current, null, 'closed_unpaid', snapshot.status);
+      });
+      return;
+    }
     if (idPattern.test(snapshot.paymentid ?? '')) await verify(invoice, snapshot.paymentid, snapshot);
     else if (invoice.payment_id) await verify(invoice, invoice.payment_id);
   }
@@ -177,6 +196,37 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
           AND o.buyer_id=i.owner_id AND o.amount=i.amount AND o.buyer_role=i.buyer_role ORDER BY i.issue_due_at LIMIT 1`, store.now(), store.now(), store.now());
         if (!item) break;
         await processIssue(item.ref);
+      }
+      // Resolve old issued invoices and ambiguous POSTs with bounded, durable retries.
+      // An ambiguous POST is searched by the original ref; it is never sent again.
+      for (let i = 0; i < 3; i++) {
+        const item = store.tx(() => {
+          const now = store.now();
+          const row = store.one(`SELECT i.* FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id
+            WHERE i.resolution='unresolved' AND i.payment_id IS NULL AND (i.invoice IS NOT NULL OR i.issue_attempted=1)
+              AND (i.expires_at<=? OR o.status IN ('expired','cancelled')) AND o.status IN ('pending','expired','cancelled')
+              AND i.next_check_at<=? AND o.buyer_id=i.owner_id AND o.amount=i.amount
+              AND (? <> 'paykeeper-live-test' OR (i.owner_id=? AND i.amount=10000 AND i.currency='RUB'))
+            ORDER BY i.next_check_at, i.created_at LIMIT 1`, now, now, mode, allowedOwner ?? 0);
+          if (!row) return;
+          const attempts = row.resolution_attempts + 1;
+          const started = row.resolution_started_at ?? now;
+          const review = attempts >= 12 || now - started >= 24 * 60 * 60_000;
+          const delay = Math.min(15, 2 ** Math.min(attempts - 1, 4)) * 60_000;
+          store.run("UPDATE learning_provider_invoices SET resolution=?,resolution_attempts=?,resolution_started_at=?,next_check_at=? WHERE ref=? AND resolution='unresolved'", review ? 'review' : 'unresolved', attempts, started, now + delay, row.ref);
+          return row;
+        });
+        if (!item) break;
+        if (!eligible(item)) continue;
+        try {
+          if (!item.invoice) {
+            const found = await client.findInvoices(item, store.now());
+            const candidates = Array.isArray(found) ? found.filter(value => matches(value, item) && idPattern.test(value.id ?? '')) : [];
+            if (candidates.length !== 1) continue;
+            saveInvoice(item, candidates[0].id, client.linkFor(candidates[0].id));
+          }
+          await refresh(item.owner_id, item.order_id);
+        } catch { /* An unresolved case is retried or retained for operator review. */ }
       }
       if (fiscalProfile && typeof client.receipt === 'function') for (let i = 0; i < 3; i++) {
         const item = store.tx(() => {
@@ -203,9 +253,9 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
         const invoice = store.tx(() => {
           const now = store.now();
           const row = store.one(`SELECT i.* FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id
-            WHERE i.invoice IS NOT NULL AND i.payment_id IS NULL AND i.next_check_at<=?
-              AND o.status IN ('pending','expired') AND o.buyer_id=i.owner_id AND o.amount=i.amount AND o.buyer_role=i.buyer_role
-            ORDER BY i.next_check_at, i.created_at LIMIT 1`, now);
+            WHERE i.invoice IS NOT NULL AND i.payment_id IS NULL AND i.next_check_at<=? AND i.expires_at>?
+              AND o.status='pending' AND o.expires_at>? AND o.buyer_id=i.owner_id AND o.amount=i.amount AND o.buyer_role=i.buyer_role
+            ORDER BY i.next_check_at, i.created_at LIMIT 1`, now, now, now);
           if (row) store.run('UPDATE learning_provider_invoices SET next_check_at=? WHERE ref=?', now + 60_000, row.ref);
           return row;
         });

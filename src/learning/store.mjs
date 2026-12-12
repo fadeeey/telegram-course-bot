@@ -159,7 +159,7 @@ export function openLearningStore(path, { now = Date.now, secret, config = {} } 
         // Cancellation and the new reservation are one transaction. An invalid code leaves the old order usable.
         transitionOrder(current, 'cancelled');
       } else if (current) return current;
-      if (one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='learning_provider_invoices'") && one("SELECT 1 FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id WHERE i.owner_id=? AND o.status IN ('expired','cancelled') AND i.payment_id IS NULL AND (i.invoice IS NOT NULL OR i.issue_attempted=1) LIMIT 1", buyerId)) fail('provider_unresolved');
+      if (one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='learning_provider_invoices'") && one("SELECT 1 FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id WHERE i.owner_id=? AND o.status IN ('expired','cancelled') AND i.payment_id IS NULL AND i.resolution<>'closed_unpaid' AND (i.invoice IS NOT NULL OR i.issue_attempted=1) LIMIT 1", buyerId)) fail('provider_unresolved');
       const selected = snapshotFor(code ? promo(buyerId, code) : undefined);
       if (snapshot && snapshot !== selected.snapshot) fail('stale_offer');
       const id = randomUUID();

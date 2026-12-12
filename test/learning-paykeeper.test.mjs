@@ -174,7 +174,7 @@ test('invoice notice opens the same invoice status and delays manual checking', 
   } finally { app.close(); }
 });
 
-test('poll skips inactive orders and roles, rejects refunds and continues after provider errors', async () => {
+test('poll checks cancelled invoices, skips changed roles and continues after provider errors', async () => {
   const { app, client, setPayment } = setup(':memory:');
   try {
     const a = await prepare(app, 10); app.store.checkout(10, { cancel: a.order.id });
@@ -188,7 +188,7 @@ test('poll skips inactive orders and roles, rejects refunds and continues after 
     };
     app.store.run('UPDATE learning_provider_invoices SET next_check_at=0');
     setPayment(snapshot(d.invoice, 'partially_refunded', '1.00')); await app.payments.reconcile();
-    assert.deepEqual(new Set(queried), new Set([c.order.id, d.order.id]));
+    assert.deepEqual(new Set(queried), new Set([a.order.id, c.order.id, d.order.id]));
     assert.equal(app.store.one('SELECT count(*) n FROM enrollments').n, 0);
     assert.equal(app.store.one("SELECT count(*) n FROM learning_provider_checks WHERE outcome='partial_refund_review'").n, 1);
   } finally { app.close(); }
@@ -381,5 +381,95 @@ test('late invoice requires exact provider invoice and timely capture, and refus
     setPayment({ ...snapshot(invoice), obtain_datetime: 'valid' }); status = 'sent'; await app.payments.refresh(111, order.id);
     status = 'paid'; id = '999'; await app.payments.refresh(111, order.id);
     assert.equal(app.store.one('SELECT count(*) n FROM enrollments').n, 0);
+  } finally { app.close(); }
+});
+
+
+test('provider-confirmed expired unpaid invoice permits a fresh order for expired and cancelled local orders', async () => {
+  for (const cancelled of [false, true]) {
+    let clock = 1_000_000; const { app, client } = setup(':memory:', () => clock);
+    try {
+      const { order, invoice } = await prepare(app, 120);
+      if (cancelled) app.store.checkout(120, { cancel: order.id });
+      clock = invoice.expires_at + 1; app.store.expire();
+      client.invoice = async () => ({ id: invoice.invoice, orderid: invoice.ref, clientid: invoice.client, pay_amount: (invoice.amount / 100).toFixed(2), status: 'expired', paymentid: null });
+      await app.payments.reconcile();
+      assert.equal(app.store.one('SELECT resolution FROM learning_provider_invoices WHERE ref=?', invoice.ref).resolution, 'closed_unpaid');
+      const next = app.store.checkout(120, { buyerRole: 'parent' });
+      assert.notEqual(next.id, order.id);
+      app.payments.reserve(120, next.id, 'parent');
+      assert.equal(app.store.one('SELECT count(*) n FROM learning_provider_invoices').n, 2);
+      await app.payments.reconcile();
+      assert.equal(app.store.one('SELECT invoice FROM learning_provider_invoices WHERE order_id=?', next.id).invoice, '43');
+    } finally { app.close(); }
+  }
+});
+
+test('ambiguous issuance after expiry is found only by lookup and adopts the exact paid invoice', async () => {
+  let clock = 1_000_000, creates = 0, searches = 0, issued;
+  const { app, client, setPayment } = setup(':memory:', () => clock);
+  try {
+    client.createInvoice = async value => { issued = value; creates++; throw new Error('lost response'); };
+    await app.handle(121, 'start'); await app.handle(121, 'checkout'); const order = app.store.pendingOrder(121);
+    await app.handle(121, 'buy-role:' + order.id + ':parent'); await app.handle(121, 'provider-parent:' + order.id); await app.payments.reconcile();
+    const invoice = app.store.one('SELECT * FROM learning_provider_invoices WHERE order_id=?', order.id);
+    assert.equal(creates, 1); assert.equal(invoice.invoice, null);
+    client.findInvoices = async () => { searches++; return [{ id: '88', orderid: issued.ref, clientid: issued.client, pay_amount: (issued.amount / 100).toFixed(2) }]; };
+    client.invoice = async () => ({ id: '88', orderid: issued.ref, clientid: issued.client, pay_amount: (issued.amount / 100).toFixed(2), status: 'paid', paymentid: '55' });
+    client.timelyPayment = () => true; setPayment(snapshot(invoice));
+    clock = order.expires_at + 1; app.store.expire(); await app.payments.reconcile();
+    assert.equal(searches, 1); assert.equal(creates, 1);
+    assert.equal(app.store.one('SELECT invoice FROM learning_provider_invoices WHERE ref=?', invoice.ref).invoice, '88');
+    assert.equal(app.store.one('SELECT status FROM orders WHERE id=?', order.id).status, 'paid');
+  } finally { app.close(); }
+});
+
+test('ambiguous cancelled issuance has durable bounded retries and requires review', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'payment-resolution-')); const path = join(dir, 'db');
+  let clock = 1_000_000, searches = 0, creates = 0;
+  let { app, client } = setup(path, () => clock);
+  try {
+    client.createInvoice = async () => { creates++; throw new Error('lost response'); };
+    await app.handle(122, 'start'); await app.handle(122, 'checkout'); const order = app.store.pendingOrder(122);
+    await app.handle(122, 'buy-role:' + order.id + ':parent'); await app.handle(122, 'provider-parent:' + order.id); await app.payments.reconcile();
+    app.store.checkout(122, { cancel: order.id });
+    client.findInvoices = async () => { searches++; return []; };
+    await app.payments.reconcile(); assert.equal(searches, 1);
+    app.close(); ({ app, client } = setup(path, () => clock)); client.findInvoices = async () => { searches++; return []; };
+    await app.payments.reconcile(); assert.equal(searches, 1);
+    for (let i = 0; i < 11; i++) { clock += 16 * 60_000; await app.payments.reconcile(); }
+    assert.equal(app.store.one('SELECT resolution FROM learning_provider_invoices WHERE order_id=?', order.id).resolution, 'review');
+    clock += 60 * 60_000; await app.payments.reconcile();
+    assert.equal(searches, 12); assert.equal(creates, 1);
+    assert.throws(() => app.store.checkout(122), { code: 'provider_unresolved' });
+  } finally { app.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('existing payment schema upgrades in place and retains the previous paid order', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'payment-old-schema-')); const path = join(dir, 'db');
+  let { app, setPayment } = setup(path);
+  try {
+    const { order, invoice } = await prepare(app, 123); setPayment(snapshot(invoice)); await app.payments.refresh(123, order.id);
+    app.store.db.exec("DELETE FROM learning_migrations WHERE name='paykeeper-resolution-1'; ALTER TABLE learning_provider_invoices DROP COLUMN resolution_started_at; ALTER TABLE learning_provider_invoices DROP COLUMN resolution_attempts; ALTER TABLE learning_provider_invoices DROP COLUMN resolution;");
+    app.close(); ({ app } = setup(path));
+    assert.equal(app.store.one('SELECT status FROM orders WHERE id=?', order.id).status, 'paid');
+    assert.equal(app.store.one('SELECT payment_id FROM learning_provider_invoices WHERE order_id=?', order.id).payment_id, '55');
+    assert.equal(app.store.one('SELECT resolution FROM learning_provider_invoices WHERE order_id=?', order.id).resolution, 'unresolved');
+    assert.equal(app.store.one('SELECT count(*) n FROM enrollments').n, 1);
+  } finally { app.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+
+test('terminal invoice is not cleared on contradictory or mismatched provider evidence', async () => {
+  let clock = 1_000_000; const { app, client } = setup(':memory:', () => clock);
+  try {
+    const { order, invoice } = await prepare(app, 124); clock = order.expires_at + 1; app.store.expire();
+    const snapshot = { id: invoice.invoice, orderid: invoice.ref, clientid: invoice.client, pay_amount: (invoice.amount / 100).toFixed(2), status: 'expired', paymentid: null };
+    for (const change of [{ paymentid: '55' }, { paid_datetime: '2026-01-01 01:00:00' }, { clientid: 'other' }, { id: '999' }, { paymentid: undefined }]) {
+      client.invoice = async () => ({ ...snapshot, ...change });
+      try { await app.payments.refresh(124, order.id); } catch {}
+      assert.equal(app.store.one('SELECT resolution FROM learning_provider_invoices WHERE ref=?', invoice.ref).resolution, 'unresolved');
+      assert.throws(() => app.store.checkout(124), { code: 'provider_unresolved' });
+    }
   } finally { app.close(); }
 });
