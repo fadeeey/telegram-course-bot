@@ -519,7 +519,7 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
       } else if (liveTest) {
         const { paykeeperLearningLiveTestClient } = await import("./paykeeper.mjs");
         const terminal = process.env.PAYKEEPER_TERMINAL_URL;
-        const client = paykeeperLearningLiveTestClient({ terminal, login: process.env.PAYKEEPER_API_LOGIN, password: process.env.PAYKEEPER_API_PASSWORD, botUsername: bot.username, fiscalProfile });
+        const client = paykeeperLearningLiveTestClient({ terminal, login: process.env.PAYKEEPER_API_LOGIN, password: process.env.PAYKEEPER_API_PASSWORD, botUsername: bot.username, timeZone: process.env.PAYKEEPER_TIMEZONE, fiscalProfile });
         payment = { mode: "paykeeper-live-test", method: "", terminal, client, fiscalProfile, allowedOwner: liveTest.id };
         config = { environment: "paykeeper-live-test", standardPrice: 10000, amdPrice: 10000 };
       } else if (process.env.LEARNING_PAYMENT_MODE && !simulatedPayment) {

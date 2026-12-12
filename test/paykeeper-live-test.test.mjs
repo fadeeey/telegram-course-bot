@@ -33,13 +33,13 @@ test('live payment is 100 rubles, requires matching provider proof and blocks ot
   const app = createLearningApplication(':memory:', { secret: 'fixture', botId: 1, now: () => 1000000, config: { environment: 'paykeeper-live-test', standardPrice: 10000, amdPrice: 10000 }, payment: { mode: 'paykeeper-live-test', terminal: env.PAYKEEPER_TERMINAL_URL, method: '', client, fiscalProfile: env.PAYKEEPER_FISCAL_PROFILE, allowedOwner: 11 } });
   try {
     assert.equal(await app.handle(12, 'start'), undefined); assert.equal(calls.length, 0);
-    await app.handle(11, 'start'); const offer = await app.handle(11, 'buy'); assert.match(offer.text, /Реальная оплата/); assert.match(offer.text, /Без промокода — 100 ₽/); assert.match(offer.text, /АМД — 100 ₽/);
+    await app.handle(11, 'start'); const offer = await app.handle(11, 'buy'); assert.doesNotMatch(offer.text, /Реальная оплата/); assert.match(offer.text, /Без промокода — 100 ₽/); assert.match(offer.text, /АМД — 100 ₽/);
     await app.handle(11, 'checkout'); const order = app.store.pendingOrder(11); assert.equal(order.amount, 10000);
     await app.handle(11, 'buy-role:' + order.id + ':parent'); assert.match((await app.handle(11, 'provider-parent:' + order.id)).text, /телефон|email/i);
     await app.handle(11, 'input', 'owner@example.test'); await app.payments.reconcile();
     assert.equal(invoice.pay_amount, '100.00'); assert.equal(invoice.client_email, 'owner@example.test'); assert.match(invoice.service_name, /PKC/);
     assert.equal(calls.some(c => /pstype/.test(c.body ?? '')), false); assert.equal(app.store.one('SELECT count(*) n FROM enrollments').n, 0);
-    const ready = await app.handle(11, 'provider-parent:' + order.id); assert.match(ready.text, /Реальная оплата/);
+    const ready = await app.handle(11, 'provider-parent:' + order.id); assert.match(ready.text, /Счёт готов/);
     assert.equal(ready.reply_markup.inline_keyboard[0][0].url, 'https://merchant.example/bill/42');
     const stored = app.store.one('SELECT * FROM learning_provider_invoices'); await assert.rejects(app.payments.issue(12, order.id, 'parent'));
     await assert.rejects(app.payments.notify(new URLSearchParams({ id: '55', sum: '100.00', key: '0'.repeat(32) })));

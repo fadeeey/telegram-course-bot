@@ -22,9 +22,10 @@ const errors = {
   invalid_promo: "Промокод недействителен. Проверьте ввод или вернитесь к покупке.",
   promo_exhausted: "Лимит этого промокода исчерпан.",
   promo_rate_limit: "Слишком много попыток. Попробуйте позже.",
+  provider_unresolved: "Статус предыдущего счёта уточняется. Обратитесь в поддержку, прежде чем создавать новый счёт.",
   stale_offer: "Предложение изменилось. Откройте покупку заново.",
   order_not_found: "Счёт не найден.",
-  order_inactive: "Счёт уже закрыт. Можно открыть новый.",
+  order_inactive: "Счёт уже закрыт. Вернитесь к покупке, чтобы проверить дальнейшие действия.",
   payment_conflict: "Этот платёж уже относится к другому заказу.",
   athlete_already_joined: "Курс уже открыт по семейному приглашению.",
   buyer_role_required: "Выберите, для кого покупаете курс.",
@@ -72,7 +73,7 @@ export function createLearningDialog(store, {
     CREATE TABLE learning_rules_pending (account_id INTEGER PRIMARY KEY REFERENCES accounts(id), enrollment_id TEXT NOT NULL REFERENCES enrollments(id), action TEXT NOT NULL) STRICT;
   `);
 
-  const chargeWarning = liveTestPayment ? "Реальная оплата: с карты или через СБП будут списаны 100 ₽.\n\n" : "";
+  const chargeWarning = "";
   const inclusions = "Шесть видеоуроков с практикой. Бессрочный доступ для одного спортсмена. Можно подключить один Telegram-аккаунт ребёнка.";
   function checkoutScreen(order, chooseRole = false) {
     const role = order.buyer_role;

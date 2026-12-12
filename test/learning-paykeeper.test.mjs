@@ -263,7 +263,10 @@ test('payment opens access while receipt is pending and queues verified receipt 
     await app.handle(81, 'buy-role:' + order.id + ':parent'); await app.handle(81, 'provider-parent:' + order.id); await app.handle(81, 'input', 'x@example.test');
     await app.payments.reconcile(); assert.equal(app.store.one('SELECT status FROM orders WHERE id=?', order.id).status, 'paid');
     assert.equal(app.store.one("SELECT count(*) n FROM outbox WHERE kind='payment-receipt'").n, 0);
-    now += 60_001; ready = true; await app.payments.reconcile();
+    app.store.run('UPDATE learning_provider_invoices SET receipt_attempts=20 WHERE order_id=?', order.id);
+    now += 60_001; await app.payments.reconcile();
+    assert.equal(app.store.one('SELECT receipt_next_at FROM learning_provider_invoices WHERE order_id=?', order.id).receipt_next_at, now + 15 * 60_000);
+    now += 15 * 60_000; ready = true; await app.payments.reconcile();
     assert.equal(app.store.one("SELECT count(*) n FROM outbox WHERE kind='payment-receipt'").n, 1);
     const output = []; await app.outbox.tick(async (_, body) => { output.push(body); return { message_id: 1 }; }, app.prepareNotice);
     assert.ok(output.some(x => x.reply_markup?.inline_keyboard?.flat().some(b => b.url === 'https://sandbox.example/receipt/Safe_1/?rc_id=77')));
@@ -318,7 +321,7 @@ test('course access checks paid refund first but preserves access on provider er
   } finally { app.close(); }
 });
 
-test('changed buyer role suppresses old invoice link and permits a fresh order', async () => {
+test('changed buyer role suppresses old invoice link and blocks a conflicting fresh order', async () => {
   const { app } = setup(':memory:');
   try {
     const { order, invoice } = await prepare(app, 103); assert.ok(invoice.url);
@@ -328,10 +331,8 @@ test('changed buyer role suppresses old invoice link and permits a fresh order',
     const sends = []; await app.outbox.tick(async (_, body) => { sends.push(body); return { message_id: 1 }; }, app.prepareNotice);
     assert.ok(!sends.some(body => body.reply_markup?.inline_keyboard?.flat().some(b => b.url === invoice.url)));
     app.store.checkout(103, { cancel: order.id });
-    const fresh = app.store.checkout(103, { buyerRole: 'athlete' });
-    assert.notEqual(fresh.id, order.id);
-    await app.handle(103, 'provider-athlete:' + fresh.id); await app.payments.reconcile();
-    assert.ok(app.store.one('SELECT url FROM learning_provider_invoices WHERE order_id=?', fresh.id).url);
+    assert.throws(() => app.store.checkout(103, { buyerRole: 'athlete' }), { code: 'provider_unresolved' });
+
   } finally { app.close(); }
 });
 
@@ -349,4 +350,36 @@ test('paid reconciliation is bounded, fair across batches and retains its cooldo
     instance.app.close(); instance = setup(path); instance.client.invoice = async id => { calls.push(id); return {}; };
     await instance.app.payments.reconcile(); assert.equal(calls.length, 3);
   } finally { instance.app.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+
+test('confirmed timely payment recovers an expired issued invoice exactly once', async () => {
+  let clock = 1_000_000; const { app, client, setPayment } = setup(':memory:', () => clock);
+  try {
+    const { order, invoice } = await prepare(app, 110);
+    client.timelyPayment = payment => payment.obtain_datetime === 'valid';
+    client.invoice = async () => ({ id: invoice.invoice, orderid: invoice.ref, clientid: invoice.client, pay_amount: (invoice.amount / 100).toFixed(2), status: 'paid', paymentid: '55' });
+    setPayment({ ...snapshot(invoice), obtain_datetime: 'valid' });
+    clock = order.expires_at + 1; app.store.expire();
+    assert.throws(() => app.store.checkout(110), { code: 'provider_unresolved' });
+    await app.payments.reconcile(); await app.payments.refresh(110, order.id);
+    assert.equal(app.store.one('SELECT status FROM orders WHERE id=?', order.id).status, 'paid');
+    assert.equal(app.store.one('SELECT count(*) n FROM enrollments').n, 1);
+    assert.equal(app.store.one('SELECT count(*) n FROM payments').n, 1);
+  } finally { app.close(); }
+});
+
+test('late invoice requires exact provider invoice and timely capture, and refuses mismatches', async () => {
+  let clock = 1_000_000; const { app, client, setPayment } = setup(':memory:', () => clock);
+  try {
+    const { order, invoice } = await prepare(app, 111);
+    client.timelyPayment = p => p.obtain_datetime === 'valid';
+    let status = 'paid', id = invoice.invoice;
+    client.invoice = async () => ({ id, orderid: invoice.ref, clientid: invoice.client, pay_amount: (invoice.amount / 100).toFixed(2), status, paymentid: '55' });
+    clock = order.expires_at + 1; app.store.expire();
+    setPayment({ ...snapshot(invoice), obtain_datetime: 'late' }); await app.payments.reconcile();
+    setPayment({ ...snapshot(invoice), obtain_datetime: 'valid' }); status = 'sent'; await app.payments.refresh(111, order.id);
+    status = 'paid'; id = '999'; await app.payments.refresh(111, order.id);
+    assert.equal(app.store.one('SELECT count(*) n FROM enrollments').n, 0);
+  } finally { app.close(); }
 });
