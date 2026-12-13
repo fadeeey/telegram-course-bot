@@ -10,13 +10,14 @@ export async function preflight({ image, registry, contractFile, contentDir, env
   if (!/^ghcr\.io\/[a-z0-9._/-]+$/.test(registry) || !new RegExp(`^${registry.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@sha256:[a-f0-9]{64}$`).test(image)) throw Error('image is not an allowed immutable digest');
   const contract = JSON.parse(await readFile(contractFile, 'utf8'));
   if (contract.version !== 1 || contract.environment !== environment || contract.stateDir !== '/var/lib/telegram-bot' || contract.contentRoot !== '/app/course-media' || !Array.isArray(contract.content) || !contract.content.length) throw Error('contract mismatch');
-  if (![undefined, 'cloud', 'local'].includes(contract.telegramApi) || (contract.telegramApi === 'local' && environment !== 'staging')) throw Error('unapproved Telegram transport');
+  if (![undefined, 'cloud', 'local'].includes(contract.telegramApi) || (contract.telegramApi === 'local' && environment !== 'staging' && contract.paymentMode !== 'paykeeper-live')) throw Error('unapproved Telegram transport');
   if (!contract.bot || !Number.isSafeInteger(contract.bot.id) || contract.bot.id <= 0 || !/^[A-Za-z0-9_]{5,32}$/.test(contract.bot.username || '')) throw Error('invalid bot identity');
-  if (contract.courseMode !== 'learning' || !(contract.paymentMode === 'sandbox' || (environment === 'staging' && ['simulated', 'paykeeper-live-test'].includes(contract.paymentMode)))) throw Error('unapproved mode');
-  if (contract.paymentMode === 'paykeeper-live-test' && !secretFile) throw Error('missing live payment configuration');
+  if (contract.courseMode !== 'learning' || !(contract.paymentMode === 'sandbox' || (environment === 'staging' && ['simulated', 'paykeeper-live-test'].includes(contract.paymentMode)) || (environment === 'production' && contract.paymentMode === 'paykeeper-live'))) throw Error('unapproved mode');
+  if (['paykeeper-live-test', 'paykeeper-live'].includes(contract.paymentMode) && !secretFile) throw Error('missing live payment configuration');
   if (secretFile) {
     const env = parseEnv(await readFile(secretFile, 'utf8'));
     if (contract.paymentMode === 'paykeeper-live-test') validateLiveTest(contract, env);
+    else if (contract.paymentMode === 'paykeeper-live') (await import('../../src/runtime/live.mjs')).validateLive(contract, env);
     else if (env.PAYKEEPER_LIVE_TEST_RUN_ID !== undefined) throw Error('live payment run is not allowed in this mode');
   }
   const root = await realpath(contentDir), seen = new Set();
