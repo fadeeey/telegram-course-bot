@@ -163,6 +163,15 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       if (!view || view.enrollment_id !== enrollment.id || view.current !== data.block_id || view.status !== "active") return;
       return { recipient: target, text: catalogFor(enrollment.id)[data.block_id].title + " открыт.", reply_markup: link("Открыть блок", "block_" + (/^[A-Za-z0-9_-]{1,55}$/.test(data.block_id) && !/^h_[a-f0-9]{32}$/.test(data.block_id) ? data.block_id : "h_" + createHash("sha256").update(data.block_id).digest("hex").slice(0, 32))) };
     }
+    if (kind === "training-setup") {
+      if (outbox.suppressed(recipient)) return;
+      const access = family.access(recipient);
+      if (!["athlete", "shared"].includes(access?.role) || access.id !== data.enrollment_id || profiles.slots(access.id).length) return;
+      const explicit = store.one("SELECT * FROM notification_preferences WHERE account_id=?", recipient);
+      if (explicit && (!explicit.enabled || explicit.muted_until > now || JSON.parse(explicit.disabled).includes("training"))) return;
+      const info = profiles.profile(access.id);
+      return { dueAt: quietUntil(now, info.zone, explicit ?? preferences(recipient)), text: "Если хотите, добавьте расписание тренировок в настройках курса.", reply_markup: link("Настроить тренировки", "training") };
+    }
     if (kind === "habit" || !enabled || outbox.suppressed(recipient)) return;
     const access = family.access(recipient);
     if (kind === "marketing") {

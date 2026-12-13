@@ -78,7 +78,7 @@ test('checking a paid invoice offers the same course, family and optional schedu
     const result = await app.handle(10, 'provider-parent:' + order.id);
     const buttons = result.reply_markup.inline_keyboard.flat();
     assert.ok(buttons.some(b => b.callback_data === 'course' && b.text === 'Начать на этом аккаунте'));
-    assert.ok(buttons.some(b => b.callback_data === 'training'));
+    assert.ok(!buttons.some(b => b.callback_data === 'training'));
     assert.ok(buttons.some(b => b.callback_data === 'family:purchase'));
     assert.equal(app.store.one('SELECT count(*) n FROM payments').n, 1);
     app.close();
@@ -524,4 +524,17 @@ test('cancelled or expired invoice notice never creates or reissues a payment', 
       assert.equal(creates,1);assert.equal(app.store.one('SELECT count(*) n FROM enrollments').n,0);
     } finally {app.close();}
   }
+});
+
+test('provider confirmation schedules setup once on first payment and never backfills on replay', async () => {
+  const {app,setPayment}=setup(':memory:');
+  try {
+    const {order,invoice}=await prepare(app);setPayment(snapshot(invoice));
+    await app.payments.notify(notice(invoice));
+    const task=app.store.one("SELECT * FROM outbox WHERE kind='training-setup'");assert.ok(task);
+    assert.equal(task.due_at,app.store.one('SELECT paid_at FROM orders WHERE id=?',order.id).paid_at+7*86400000);
+    await app.payments.notify(notice(invoice));assert.equal(app.store.one("SELECT count(*) n FROM outbox WHERE kind='training-setup'").n,1);
+    app.store.run("DELETE FROM outbox WHERE kind='training-setup'");await app.payments.notify(notice(invoice));
+    assert.equal(app.store.one("SELECT count(*) n FROM outbox WHERE kind='training-setup'").n,0);
+  } finally {app.close();}
 });

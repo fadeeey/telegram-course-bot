@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { openLearningStore } from "./store.mjs";
-import { createLearningDialog, purchaseCompleteScreen } from "./dialog.mjs";
+import { createLearningDialog } from "./dialog.mjs";
 import { createFamily } from "./family.mjs";
 import { createProfiles } from "./profile.mjs";
 import { createBlocks } from "./blocks.mjs";
@@ -10,6 +10,7 @@ import { createAudience } from "./audience.mjs";
 import { createSupport } from "./support.mjs";
 import { learningPaykeeper } from "./paykeeper.mjs";
 import { screen, button, menu, course } from "./ui.mjs";
+import { day } from "./time.mjs";
 
 export function createLearningApplication(path, {
   secret, botId, username, media, adminIds = new Set(), enabled = false, now, config, payment, excludedRecipient, simulatedPayment = false,
@@ -29,9 +30,10 @@ export function createLearningApplication(path, {
       return { enrollmentId: member.id, view: blocks.handle({ id, action: `homework:${blockId}` }) };
     } });
     const audience = createAudience(store, { family, authorize: support.authorized, enabled });
-    const onPurchase = (id, member) => {
+    const onPurchase = (id, member, firstPurchase) => {
       audience.cancelCampaign(id);
       outbox.enqueue({ key: `payment-open:${member.order_id}`, recipient: id, kind: "payment", data: { order_id: member.order_id } });
+      if (firstPurchase && ["athlete", "shared"].includes(family.access(id)?.role)) outbox.enqueue({ key: `training-setup:${member.id}:${id}`, recipient: id, kind: "training-setup", dueAt: store.now() + 7 * day, expiresAt: store.now() + 8 * day, data: { enrollment_id: member.id } });
     };
     const payments = payment ? learningPaykeeper(store, payment, { onPurchase,
       onInvoice: (id, orderId) => outbox.enqueue({ key: `payment-invoice:${orderId}`, recipient: id, kind: "payment-invoice", data: { order_id: orderId } }),
@@ -114,7 +116,7 @@ export function createLearningApplication(path, {
               const order = store.one("SELECT * FROM orders WHERE id=? AND buyer_id=? AND status='paid'", job.data.order_id, job.recipient);
               const access = family.access(job.recipient);
               if (!order || !access || access.order_id !== order.id || access.role === "locked") return;
-              return { text: simulatedPayment ? "Тестовая оплата: списания не было. Доступ к курсу открыт." : "Доступ к курсу открыт", reply_markup: username && { inline_keyboard: [
+              return { text: (simulatedPayment ? "Тестовая оплата: списания не было. Доступ к курсу открыт." : "Доступ к курсу открыт") + (["athlete", "shared"].includes(access.role) ? "\n\nЕсли хотите настроить позже, откройте «Настройки» → «Расписание тренировок»." : ""), reply_markup: username && { inline_keyboard: [
                 [{ text: "Открыть курс", url: "https://t.me/" + username + "?start=go_course" }],
                 ...(["athlete", "shared"].includes(access.role) ? [[{ text: "📅 Настроить тренировки", url: "https://t.me/" + username + "?start=go_training" }]] : []),
               ] } };

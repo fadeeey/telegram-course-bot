@@ -158,7 +158,7 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
         if (!error.code || String(error.code).startsWith('SQLITE')) throw error;
         check(invoice, paymentId, 'domain_conflict:' + error.code, payment.status, refund); return false;
       }
-      onPurchase(invoice.owner_id, member);
+      onPurchase(invoice.owner_id, member, order.status !== 'paid');
       store.run('UPDATE learning_provider_invoices SET payment_id=? WHERE ref=?', paymentId, invoice.ref);
       check(invoice, paymentId, 'paid', payment.status, refund);
       return true;

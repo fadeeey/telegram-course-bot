@@ -34,7 +34,8 @@ test('optional setup preserves settings until confirmation and works for existin
     const member = app.family.access(1), before = app.profiles.profile(member.id);
     const notice = app.prepareNotice({kind:'payment', recipient:1, data:{order_id:order.id}});
     assert.ok(buttons(notice).some(b=>b.url?.endsWith('?start=go_training')));
-    assert.ok(buttons(app.handle(1,'course')).some(b=>b.callback_data==='training'));
+    assert.ok(!buttons(app.handle(1,'course')).some(b=>b.callback_data==='training'));
+    assert.ok(buttons(app.handle(1,'settings')).some(b=>b.callback_data==='training'));
     app.handle(1,'training'); app.handle(1,'profile:zone:training');
     const cities = app.handle(1,'profile:zone:training');
     assert.ok(buttons(cities).some(b=>/Москва.*UTC\+03:00/.test(b.text)));
@@ -84,7 +85,67 @@ test('parent and guest cannot open participant settings or receive their CTA', (
     assert.ok(!buttons(app.prepareNotice({kind:'payment',recipient:1,data:{order_id:order.id}})).some(b=>b.url?.endsWith('?start=go_training')));
     assert.ok(!buttons(app.handle(1,'course')).some(b=>b.callback_data==='training'));
     assert.match(app.handle(1,'training').text,/доступны/);
-    assert.ok(buttons(app.handle(2,'course')).some(b=>b.callback_data==='training'));
+    assert.ok(!buttons(app.handle(2,'course')).some(b=>b.callback_data==='training'));
+    assert.ok(buttons(app.handle(2,'settings')).some(b=>b.callback_data==='training'));
     assert.match(app.handle(3,'training').text,/доступны/);
+  } finally {app.close();}
+});
+
+test('purchase offers setup once in the payment notice and keeps it in settings', async () => {
+  const app=createLearningApplication(':memory:',{secret:'fixture',username:'FixtureBot',simulatedPayment:true});
+  try {
+    const order=purchased(app,1,'athlete'),member=app.family.access(1);
+    for(const action of ['course','purchase-complete',`pay-athlete:${order.id}`]) assert.ok(!buttons(await app.handle(1,action)).some(b=>b.callback_data==='training'));
+    assert.ok(buttons(app.handle(1,'settings')).some(b=>b.callback_data==='training'));
+    const messages=[];await app.outbox.tick(async(_,body)=>{messages.push(body);return {message_id:7};},app.prepareNotice);
+    assert.equal(messages.length,1);assert.match(messages[0].text,/Настройки.*Расписание тренировок/s);
+    assert.ok(messages[0].reply_markup.inline_keyboard.flat().some(b=>b.url?.endsWith('?start=go_training')));
+    assert.equal(app.store.one("SELECT count(*) n FROM outbox WHERE kind='training-setup'").n,1);
+    assert.equal(app.store.one("SELECT due_at FROM outbox WHERE kind='training-setup'").due_at,member.created_at+7*86400000);
+  } finally {app.close();}
+});
+
+test('one seven-day setup reminder is sent by default without enabling soft reminders', async () => {
+  let now=Date.parse('2026-12-01T12:00:00Z');const app=createLearningApplication(':memory:',{secret:'fixture',username:'FixtureBot',enabled:false,now:()=>now});
+  try {
+    purchased(app,1);const member=app.family.access(1), sent=[];
+    const send=()=>app.outbox.tick(async(_,body)=>{sent.push(body);return {message_id:sent.length};},app.prepareNotice);
+    await send();sent.length=0;now+=7*86400000-1;await send();assert.equal(sent.length,0);
+    now++;await send();assert.equal(sent.length,1);assert.match(sent[0].text,/расписание тренировок/);
+    assert.ok(sent[0].reply_markup.inline_keyboard.flat().some(b=>b.url.endsWith('?start=go_training')));
+    await send();app.reminders.plan();await send();assert.equal(sent.length,1);
+    assert.equal(app.reminders.preferences(1).enabled,0);assert.equal(app.store.one("SELECT count(*) n FROM outbox WHERE kind='training-setup' AND data LIKE ?",'%'+member.id+'%').n,1);
+  } finally {app.close();}
+});
+
+test('one-shot setup reminder respects settings, existing schedules, access and account suppression', async () => {
+  for(const mode of ['schedule','off','mute','category','blocked','deleted','refunded','parent']) {
+    let now=Date.parse('2026-12-01T12:00:00Z');const app=createLearningApplication(':memory:',{secret:'fixture',username:'FixtureBot',enabled:false,now:()=>now});
+    try {
+      const order=purchased(app,1,mode==='parent'?'parent':'athlete'), member=app.family.access(1);
+      if(mode==='schedule')app.profiles.saveSlot(1,{weekday:1,start:600,end:660});
+      if(mode==='off')app.reminders.setPreferences(1,{enabled:0});
+      if(mode==='mute')app.reminders.setPreferences(1,{enabled:1,muted_until:now+8*86400000});
+      if(mode==='category')app.reminders.setPreferences(1,{enabled:1,disabled:'["training"]'});
+      if(mode==='blocked')app.outbox.updateBlocked(1,true);
+      if(mode==='deleted')app.store.run('UPDATE accounts SET deleted_at=? WHERE id=?',now,1);
+      if(mode==='refunded')app.store.run("UPDATE orders SET status='refunded' WHERE id=?",order.id);
+      if(mode==='parent') { app.store.observe({id:2});const inv=app.family.createInvite(1),req=app.family.request(2,inv.token);app.family.verify(1,inv.id,req.code);app.family.confirm(1,req.id,req.version); }
+      const sent=[];const send=()=>app.outbox.tick(async(_,body)=>{sent.push(body);return {message_id:7};},app.prepareNotice);
+      await send();sent.length=0;now+=7*86400000;await send();assert.equal(sent.length,0,mode);
+      assert.equal(app.store.one("SELECT count(*) n FROM outbox WHERE kind='training-setup' AND data LIKE ?",'%'+member.id+'%').n,1);
+    } finally {app.close();}
+  }
+});
+
+test('setup reminder observes quiet hours and never backfills old paid enrollments', async () => {
+  let now=Date.parse('2026-12-01T19:00:00Z');const app=createLearningApplication(':memory:',{secret:'fixture',username:'FixtureBot',enabled:false,now:()=>now});
+  try {
+    purchased(app,1);app.store.observe({id:2});const old=app.store.checkout(2,{buyerRole:'athlete'});app.store.pay(2,old.id);
+    app.handle(2,'purchase-complete');app.reminders.plan();assert.equal(app.store.one("SELECT count(*) n FROM outbox WHERE kind='training-setup'").n,1);
+    const sent=[];const send=()=>app.outbox.tick(async(_,body)=>{sent.push(body);return {message_id:7};},app.prepareNotice);
+    await send();sent.length=0;now+=7*86400000;await send();assert.equal(sent.length,0);
+    const job=app.store.one("SELECT * FROM outbox WHERE kind='training-setup'");assert.equal(job.status,'pending');assert.ok(job.due_at>now);
+    now=job.due_at;await send();assert.equal(sent.length,1);
   } finally {app.close();}
 });
