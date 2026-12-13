@@ -45,10 +45,9 @@ const rulesText = `Как проходить курс 🎿
 
 К пройденным видео и заданиям можно возвращаться в любое время.`;
 
-export function purchaseCompleteScreen(store, member, canEdit = true) {
+export function purchaseCompleteScreen(store, member) {
   return screen("Что дальше?\nРоль вашего аккаунта: " + roleNames[member.buyer_role] + ".",
     [button(member.buyer_role === "athlete" ? "Начать курс" : "Начать на этом аккаунте", member.buyer_role === "athlete" ? "block:" + store.curriculum(member.id).lessons[0].id : "course", "primary")],
-    canEdit && [button("📅 Настроить тренировки", "training")],
     [button(member.buyer_role === "athlete" ? "Пригласить родителя" : "Пригласить спортсмена", "family:purchase")], [button("Подтверждения", "receipts"), menu]);
 }
 
@@ -121,7 +120,7 @@ export function createLearningDialog(store, {
       case "purchase-complete": {
         const member=access(id);
         requireThat(member?.buyer_id===id && member.role!=="locked", "Покупка недоступна на этом аккаунте.");
-        clear(); return purchaseCompleteScreen(store, member, ["shared", "athlete"].includes(member.role));
+        clear(); return purchaseCompleteScreen(store, member);
       }
       case "start":
         clear();
@@ -242,7 +241,7 @@ export function createLearningDialog(store, {
       const expectedRole = operation.slice(9);
       if (enrollment?.order_id === orderId && enrollment.buyer_id === id && enrollment.buyer_role === expectedRole &&
           store.one("SELECT 1 FROM orders WHERE id=? AND status='paid'", orderId)) {
-        return purchaseCompleteScreen(store, enrollment, ["shared", "athlete"].includes(access(id)?.role));
+        return purchaseCompleteScreen(store, enrollment);
       }
       if (active?.id !== orderId || active.buyer_role !== expectedRole) return screen(errors.order_inactive, [backToOffer], [menu]);
       if (needsPaymentContact(orderId)) {
@@ -258,8 +257,9 @@ export function createLearningDialog(store, {
       const active = store.pendingOrder(id);
       return active?.id === orderId ? checkoutScreen(active, true) : screen(errors.order_inactive, [backToOffer], [menu]);
     }
+    const firstPurchase = store.one("SELECT status FROM orders WHERE id=? AND buyer_id=?", orderId, id)?.status !== "paid";
     const member = store.pay(id, orderId, { expectedRole: operation.slice(4) });
-    onPurchase(id, member);
+    onPurchase(id, member, firstPurchase);
     clear();
     return purchaseCompleteScreen(store, member);
   }

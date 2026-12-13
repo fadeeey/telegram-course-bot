@@ -114,7 +114,6 @@ export function createBlocks(store, { access, media = new Map(), profile = () =>
       if(a.role==='locked')return screen('Привязка отозвана. Для восстановления доступа обратитесь в поддержку.',[help,menu]);
       clear?.();
       const state=overview(id),lessons=catalogFor(a),rows=[];if(a.role==='athlete'&&!a.reviewed)rows.push([button('Проверить профиль и расписание','profile'),button('Всё верно','family-reviewed')]);
-      if(['athlete','shared'].includes(a.role))rows.push([button('📅 Настроить тренировки','training')]);
       rows.push([button(a.role==='parent'||state.status==='completed'||state.status==='pause'?'Блоки курса':'Продолжить',a.role==='parent'||state.status==='completed'||state.status==='pause'?'blocks':`block:${state.current}`,'primary')]);
       const current=state.steps.find(s=>s.id===state.current);
       const remaining=state.status==='pause'&&state.opens_at!=null?'\nСледующий блок откроется '+showDate(state.opens_at,profile(a.id)?.zone??store.config.zone)+'. Осталось '+showRemaining(state.opens_at-now())+'.':current?.watched_at!=null && a.role!=='parent'?'\nПосле выполнения задания следующий блок откроется не раньше '+showDate(current.watched_at+store.curriculum(a.id).pauseMs,profile(a.id)?.zone??store.config.zone)+'.':'';

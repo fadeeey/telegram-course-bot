@@ -10,7 +10,7 @@ test('session uses real course handlers, exact 168 hour opening and uncertain de
   assert.match(act('receipts').text,/оплата была подтверждена/i);
   const payment = await s.deliver();
   assert.equal(payment.jobs.find(j => j.kind === 'payment').status, 'sent');
-  assert.equal(payment.sent[0].text, 'Доступ к курсу открыт');
+  assert.match(payment.sent[0].text, /^Доступ к курсу открыт/);
   const gate=s.dispatch({accountId:1,action:'video:lesson-1'});
   assert.match(gate.result.text,/Как проходить курс/);
   assert.deepEqual(gate.trace.transitions,[]);
@@ -31,7 +31,7 @@ test('session uses real course handlers, exact 168 hour opening and uncertain de
   assert.equal(s.inspect(1).course.status,'pause');
   s.advance(1); assert.equal(s.inspect(1).course.status,'active');
   const delivery=await s.deliver({failure:{}});
-  assert.deepEqual(delivery.transitions.map(t=>t.transitionId),['delivery-pending-leased','delivery-leased-uncertain']);
+  assert.deepEqual(delivery.transitions.filter(t=>t.jobKey.startsWith('block-open:')).map(t=>t.transitionId),['delivery-pending-leased','delivery-leased-uncertain']);
   assert.equal(s.jobs().find(j=>j.kind==='block-open').status,'uncertain');
   await s.deliver(); assert.equal(s.jobs().find(j=>j.kind==='block-open').status,'uncertain');
 });

@@ -184,9 +184,11 @@ test("спортсмен покупает себе и подключает ро�
   assert.equal(store.one("SELECT count(*) n FROM payments").n, 1);
   assert.equal(store.one("SELECT count(*) n FROM participants").n, 1);
   advance(7 * day);
-  const recipients = [];
-  await app.outbox.tick(async (_method, fields) => { recipients.push(fields.chat_id); return { message_id: 5 }; }, app.reminders.preparation);
-  assert.deepEqual(recipients, [41]);
+  const sent = [];
+  await app.outbox.tick(async (_method, fields) => { sent.push(fields); return { message_id: 5 }; }, app.reminders.preparation);
+  assert.deepEqual(sent.map(fields => fields.chat_id), [41, 41]);
+  assert.ok(sent.some(fields => /Блок 2/.test(fields.text)));
+  assert.ok(sent.some(fields => /расписание тренировок/.test(fields.text)));
   const deletion = app.support.requestDeletion(42);
   app.support.resolveDeletion(99, deletion.id);
   app.support.erase(99, deletion.id);
