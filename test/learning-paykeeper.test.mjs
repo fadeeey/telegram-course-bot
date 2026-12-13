@@ -473,3 +473,55 @@ test('terminal invoice is not cleared on contradictory or mismatched provider ev
     }
   } finally { app.close(); }
 });
+
+test('sent invoice notice works through Telegram stale-message guard only for its owner and exact callback', async () => {
+  const { telegramDialog } = await import('../src/telegram.mjs');
+  let now=1000000,creates=0;const {app,client,setPayment}=setup(':memory:',()=>now);
+  const create=client.createInvoice;client.createInvoice=async v=>{creates++;return create(v);};
+  const calls=[],navigation=new Map([[10,100]]);let nextMessage=300;
+  const call=async(method,body)=>{calls.push({method,body});return method==='sendMessage'?{message_id:nextMessage++}:true;};
+  const handle=telegramDialog(call,'synthetic_bot',new Blob(),navigation,{courseFlow:app.handle,learning:true,release:true,isInvoiceNotice:app.isInvoiceNotice});
+  const press=async(id,messageId,data,chatId=id)=>handle({callback_query:{id:'query',from:{id},data,message:{message_id:messageId,chat:{id:chatId,type:'private'},has_protected_content:true}}});
+  try {
+    const {order,invoice}=await prepare(app);
+    await app.outbox.tick(async()=>({message_id:200}),app.prepareNotice);
+    assert.equal(app.store.one("SELECT message_id FROM outbox WHERE kind='payment-invoice'").message_id,200);
+    const action='provider-parent:'+order.id;
+    for (const [id,msg,data] of [[10,201,action],[11,200,action],[10,200,'provider-athlete:'+order.id],[10,200,'void:'+order.id],[10,200,action+':extra'],[10,200,'provider-parent:00000000-0000-0000-0000-000000000000']]) {
+      calls.length=0;await press(id,msg,data);assert.ok(!calls.some(x=>x.method==='sendMessage'));assert.match(calls.at(-1).body.text,/актуальное меню/);
+    }
+    calls.length=0;await press(11,200,action,10);assert.equal(calls.length,0);
+    calls.length=0;await press(10,200,action);
+    let screen=calls.find(x=>x.method==='sendMessage').body;
+    assert.ok(screen.reply_markup.inline_keyboard.flat().some(b=>b.url===invoice.url));
+    assert.ok(!screen.reply_markup.inline_keyboard.flat().some(b=>b.text==='Проверить оплату'));
+    assert.equal(navigation.get(10),300);assert.equal(creates,1);
+    app.store.run('UPDATE learning_provider_invoices SET issue_error=1 WHERE order_id=?',order.id);
+    calls.length=0;await press(10,200,action);screen=calls.find(x=>x.method==='sendMessage').body;
+    assert.ok(screen.reply_markup.inline_keyboard.flat().some(b=>b.text==='Проверить оплату'));
+    app.store.run('UPDATE learning_provider_invoices SET issue_error=0 WHERE order_id=?',order.id);
+    now+=90_000;calls.length=0;await press(10,200,action);
+    screen=calls.find(x=>x.method==='sendMessage').body;
+    assert.ok(screen.reply_markup.inline_keyboard.flat().some(b=>b.text==='Проверить оплату'));
+    setPayment(snapshot(invoice));await app.payments.refresh(10,order.id);
+    calls.length=0;await press(10,200,action);screen=calls.find(x=>x.method==='sendMessage').body;
+    assert.ok(screen.reply_markup.inline_keyboard.flat().some(b=>b.callback_data==='course'));
+    assert.equal(creates,1);assert.equal(app.store.one('SELECT count(*) n FROM payments').n,1);
+  } finally {app.close();}
+});
+
+test('cancelled or expired invoice notice never creates or reissues a payment', async () => {
+  const { telegramDialog } = await import('../src/telegram.mjs');
+  for(const disposition of ['cancelled','expired']){
+    let now=1000000,creates=0;const {app,client}=setup(':memory:',()=>now);const create=client.createInvoice;client.createInvoice=async v=>{creates++;return create(v);};
+    const calls=[],nav=new Map([[10,100]]),call=async(method,body)=>{calls.push({method,body});return method==='sendMessage'?{message_id:300}:true;};
+    const handle=telegramDialog(call,'synthetic_bot',new Blob(),nav,{courseFlow:app.handle,learning:true,release:true,isInvoiceNotice:app.isInvoiceNotice});
+    try {
+      const {order}=await prepare(app);await app.outbox.tick(async()=>({message_id:200}),app.prepareNotice);
+      if(disposition==='cancelled')app.store.checkout(10,{cancel:order.id});else now=order.expires_at+1;
+      await handle({callback_query:{id:'q',from:{id:10},data:'provider-parent:'+order.id,message:{message_id:200,chat:{id:10,type:'private'}}}});
+      const sent=calls.find(x=>x.method==='sendMessage');assert.ok(sent);assert.ok(!sent.body.reply_markup.inline_keyboard.flat().some(b=>b.url));
+      assert.equal(creates,1);assert.equal(app.store.one('SELECT count(*) n FROM enrollments').n,0);
+    } finally {app.close();}
+  }
+});
