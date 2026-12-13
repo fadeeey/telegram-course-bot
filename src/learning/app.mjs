@@ -33,7 +33,10 @@ export function createLearningApplication(path, {
     const onPurchase = (id, member, firstPurchase) => {
       audience.cancelCampaign(id);
       outbox.enqueue({ key: `payment-open:${member.order_id}`, recipient: id, kind: "payment", data: { order_id: member.order_id } });
-      if (firstPurchase && ["athlete", "shared"].includes(family.access(id)?.role)) outbox.enqueue({ key: `training-setup:${member.id}:${id}`, recipient: id, kind: "training-setup", dueAt: store.now() + 7 * day, expiresAt: store.now() + 8 * day, data: { enrollment_id: member.id } });
+      if (firstPurchase && ["athlete", "shared"].includes(family.access(id)?.role)) {
+        const paidAt = store.one("SELECT paid_at FROM orders WHERE id=?", member.order_id).paid_at;
+        outbox.enqueue({ key: `training-setup:${member.id}:${id}`, recipient: id, kind: "training-setup", dueAt: paidAt + 7 * day, expiresAt: paidAt + 8 * day, data: { enrollment_id: member.id } });
+      }
     };
     const payments = payment ? learningPaykeeper(store, payment, { onPurchase,
       onInvoice: (id, orderId) => outbox.enqueue({ key: `payment-invoice:${orderId}`, recipient: id, kind: "payment-invoice", data: { order_id: orderId } }),

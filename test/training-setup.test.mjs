@@ -92,7 +92,8 @@ test('parent and guest cannot open participant settings or receive their CTA', (
 });
 
 test('purchase offers setup once in the payment notice and keeps it in settings', async () => {
-  const app=createLearningApplication(':memory:',{secret:'fixture',username:'FixtureBot',simulatedPayment:true});
+  let now=Date.parse('2026-12-01T12:00:00Z');
+  const app=createLearningApplication(':memory:',{secret:'fixture',username:'FixtureBot',simulatedPayment:true,now:()=>now++});
   try {
     const order=purchased(app,1,'athlete'),member=app.family.access(1);
     for(const action of ['course','purchase-complete',`pay-athlete:${order.id}`]) assert.ok(!buttons(await app.handle(1,action)).some(b=>b.callback_data==='training'));
@@ -101,7 +102,11 @@ test('purchase offers setup once in the payment notice and keeps it in settings'
     assert.equal(messages.length,1);assert.match(messages[0].text,/Настройки.*Расписание тренировок/s);
     assert.ok(messages[0].reply_markup.inline_keyboard.flat().some(b=>b.url?.endsWith('?start=go_training')));
     assert.equal(app.store.one("SELECT count(*) n FROM outbox WHERE kind='training-setup'").n,1);
-    assert.equal(app.store.one("SELECT due_at FROM outbox WHERE kind='training-setup'").due_at,member.created_at+7*86400000);
+    const paidAt=app.store.one("SELECT paid_at FROM orders WHERE id=?",order.id).paid_at;
+    assert.ok(member.created_at>paidAt);
+    const reminder=app.store.one("SELECT due_at,expires_at FROM outbox WHERE kind='training-setup'");
+    assert.equal(reminder.due_at,paidAt+7*86400000);
+    assert.equal(reminder.expires_at,paidAt+8*86400000);
   } finally {app.close();}
 });
 
