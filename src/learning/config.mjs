@@ -17,7 +17,7 @@ export const learningConfig = {
   zone: 'Europe/Moscow', trainingSlots: [], pauseMs: 168 * 60 * 60_000,
   catalog: learningLessons, lessons: learningLessons, sources: ['amd', 'direct', 'telegram', 'site'],
   quietStart: 21 * 60, quietEnd: 9 * 60, reminderHour: 18 * 60, maxWeeklyReminders: 3,
-  trainingBeforeMinutes: 35, trainingAfterMinutes: 45, marketingDays: [2, 7],
+  trainingBeforeMinutes: 35, trainingAfterMinutes: 60, marketingDays: [2, 7],
 };
 export const defaultConfig = learningConfig;
 export const catalog = learningLessons;

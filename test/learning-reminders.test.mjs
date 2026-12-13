@@ -39,8 +39,11 @@ test("привычка учитывает одну отметку, а объед
   reminders.plan();
   await send();
   assert.equal(sent.length, 0);
-  advance(day);
+  advance(3*day);
   reminders.plan();
+  await send();
+  assert.equal(sent.length, 0);
+  advance(day - 5*60_000);
   await send();
   assert.equal(sent.length, 1);
   reminders.plan();
@@ -88,4 +91,121 @@ test('возврат и повторная покупка не отправля�
   assert.equal(store.one('SELECT status FROM outbox WHERE key=?',newKey).status, 'sent');
   assert.deepEqual(sent.map(message => message.chat_id), [1]);
   assert.match(sent[0].text, /Блок 2 открыт/);
+});
+
+test('homework reminder waits 72 hours then sends once across profile changes and replanning', async t => {
+  const {store,reminders,profiles,member,sent,send,advance}=setup(t);
+  reminders.setPreferences(1,{enabled:1});advance(3*day-1);reminders.plan();await send();assert.equal(sent.length,0);
+  advance(1);reminders.plan();const job=store.one("SELECT * FROM outbox WHERE kind='homework'");assert.ok(job);assert.equal(job.due_at,Date.parse('2026-12-05T15:00:00Z'));
+  profiles.saveField(1,'preferred','Саша');profiles.saveField(1,'zone','+03:00');
+  advance(day-5*60_000);reminders.plan();await send();assert.equal(sent.length,1);assert.match(sent[0].text,/задание/);
+  advance(day);reminders.plan();await send();assert.equal(sent.length,1);assert.equal(store.one("SELECT count(*) n FROM outbox WHERE kind='homework'").n,1);
+  assert.equal(JSON.parse(job.data).enrollment_id,member.id);
+});
+
+test('legacy sent or uncertain homework suppresses duplicates while pending legacy is invalidated', async t => {
+  for(const status of ['sent','uncertain','pending']){
+    const {store,reminders,member,sent,send,advance}=setup(t);reminders.setPreferences(1,{enabled:1});
+    const key='homework:old:'+status;store.run("INSERT INTO outbox(key,recipient,kind,priority,due_at,data,status) VALUES(?,1,'homework',3,?,?,?)",key,store.now(),JSON.stringify({enrollment_id:member.id,block:'lesson-1',profile_version:1}),status);
+    advance(3*day);reminders.plan();await send();
+    if(status==='pending'){
+      assert.equal(store.one('SELECT status FROM outbox WHERE key=?',key).status,'cancelled');
+      advance(day-5*60_000);await send();assert.equal(sent.length,1);
+    }else{
+      assert.equal(store.one('SELECT status FROM outbox WHERE key=?',key).status,status);
+      assert.equal(store.one("SELECT count(*) n FROM outbox WHERE key LIKE 'homework-once:%'").n,0);assert.equal(sent.length,0);
+    }
+  }
+});
+
+test('unfinished homework obeys opt-in, completion, quiet hours and daily cap', async t => {
+  const {store,reminders,blocks,sent,send,advance}=setup(t);
+  advance(3*day);reminders.plan();assert.equal(store.one("SELECT count(*) n FROM outbox WHERE kind='homework'").n,0);
+  reminders.setPreferences(1,{enabled:1,quiet_start:17*60,quiet_end:9*60});reminders.plan();
+  advance(day-5*60_000);await send();assert.equal(sent.length,0);
+  let job=store.one("SELECT * FROM outbox WHERE kind='homework'");assert.equal(job.status,'pending');
+  advance(job.due_at-store.now());await send();assert.equal(sent.length,1);
+  advance(day);reminders.plan();await send();assert.equal(sent.length,1);
+  blocks.homework(1,'lesson-1','done');reminders.plan();await send();assert.equal(sent.length,1);
+});
+
+test('training follow-up uses end plus one hour and excludes earlier reminder', async t => {
+  const {store,reminders,profiles,member,sent,send,advance}=setup(t);
+  store.run("UPDATE learning_catalogs SET content=json_set(content,'$.lessons[0].practiceType','training')");
+  reminders.setPreferences(1,{enabled:1});profiles.saveSlot(1,{weekday:4,start:18*60,end:19*60});
+  advance(day-65*60_000);reminders.plan();
+  const jobs=store.all("SELECT * FROM outbox WHERE kind='training'");assert.equal(jobs.length,1);
+  assert.equal(JSON.parse(jobs[0].data).phase,'after');assert.equal(jobs[0].due_at,Date.parse('2026-12-03T17:00:00Z'));
+  advance(jobs[0].due_at-store.now()-1);await send();assert.equal(sent.length,0);advance(1);await send();assert.equal(sent.length,1);assert.match(sent[0].text,/Как прошла тренировка/);
+  assert.equal(profiles.slots(member.id).length,1);
+});
+
+test('unknown training end keeps before prompt and homework avoids same training day', async t => {
+  const {store,reminders,profiles,sent,send,advance}=setup(t);
+  store.run("UPDATE learning_catalogs SET content=json_set(content,'$.lessons[0].practiceType','training')");reminders.setPreferences(1,{enabled:1});
+  profiles.saveSlot(1,{weekday:6,start:19*60,end:null});
+  advance(3*day);reminders.plan();const task=store.one("SELECT * FROM outbox WHERE kind='homework'");assert.ok(task);
+  advance(day-5*60_000);reminders.plan();await send();assert.equal(sent.length,0);
+  const delayed=store.one('SELECT due_at FROM outbox WHERE key=?',task.key);assert.equal(delayed.due_at,Date.parse('2026-12-06T15:00:00Z'));
+  const training=store.one("SELECT * FROM outbox WHERE kind='training' AND data LIKE '%before%'");assert.ok(training);
+  advance(training.due_at-store.now());await send();assert.equal(sent.length,1);assert.match(sent[0].text,/ближайшей тренировке/);
+});
+
+test('legacy after-training pending is cancelled; sent or uncertain occurrence is never repeated', async t => {
+  for(const status of ['pending','sent','uncertain']) {
+    const {store,reminders,profiles,member,sent,send,advance}=setup(t);
+    store.run("UPDATE learning_catalogs SET content=json_set(content,'$.lessons[0].practiceType','training')");
+    reminders.setPreferences(1,{enabled:1});const slot=profiles.saveSlot(1,{weekday:4,start:18*60,end:19*60});
+    const key=`training:${member.id}:1:1:lesson-1:after:2026-12-03:${slot.id}`;
+    store.run("INSERT INTO outbox(key,recipient,kind,priority,due_at,expires_at,data,status) VALUES(?,1,'training',3,?,?,?,?)",key,Date.parse('2026-12-03T16:20:00Z'),Date.parse('2026-12-03T20:45:00Z'),JSON.stringify({enrollment_id:member.id,block:'lesson-1',phase:'after',profile_version:profiles.profile(member.id).version}),status);
+    advance(day);reminders.plan();advance(Date.parse('2026-12-03T16:20:00Z')-store.now());await send();
+    if(status==='pending') {
+      assert.equal(store.one('SELECT status FROM outbox WHERE key=?',key).status,'cancelled');
+      assert.equal(sent.length,0);advance(40*60_000);await send();assert.equal(sent.length,1);
+    } else {
+      assert.equal(store.one('SELECT status FROM outbox WHERE key=?',key).status,status);
+      assert.equal(store.one("SELECT count(*) n FROM outbox WHERE kind='training'").n,1);assert.equal(sent.length,0);
+    }
+  }
+});
+
+test('homework reminder stays single after reopening store and remains cancelled after completion', async t => {
+  const {mkdtempSync,rmSync}=await import('node:fs');const {tmpdir}=await import('node:os');const {join}=await import('node:path');
+  const dir=mkdtempSync(join(tmpdir(),'homework-restart-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const path=join(dir,'db');let now=Date.parse('2026-12-01T14:00:00Z');
+  function open(){const store=openLearningStore(path,{secret:'fixture',now:()=>now});const outbox=createOutbox(store),family=createFamily(store),profiles=createProfiles(store,family.access),blocks=createBlocks(store,{access:family.access,media:new Map(store.config.lessons.map(l=>[l.clip,{}])),enqueue:outbox.enqueue}),reminders=createReminders(store,{family,profiles,blocks,outbox,enabled:true});return {store,outbox,blocks,reminders};}
+  let x=open();x.store.observe({id:1});x.store.pay(1,x.store.checkout(1,{buyerRole:'athlete'}).id);x.blocks.open(1,'lesson-1');x.blocks.watch(1,'lesson-1');x.reminders.setPreferences(1,{enabled:1});
+  now+=3*day;x.reminders.plan();x.store.close();x=open();now+=60*60_000;let sent=0;await x.outbox.tick(async()=>{sent++;return {message_id:1};},x.reminders.preparation);
+  assert.equal(sent,1);x.store.close();x=open();now+=day;x.reminders.plan();await x.outbox.tick(async()=>{sent++;return {message_id:2};},x.reminders.preparation);assert.equal(sent,1);
+  x.blocks.homework(1,'lesson-1','done');assert.equal(x.store.one("SELECT count(*) n FROM outbox WHERE kind='homework'").n,1);x.store.close();
+});
+
+test('homework waits for the daily cap and completion cancels a pending reminder', async t => {
+  const {store,reminders,blocks,sent,send,advance}=setup(t);reminders.setPreferences(1,{enabled:1});
+  advance(3*day);reminders.plan();advance(day-5*60_000);
+  store.run("INSERT INTO outbox(key,recipient,kind,priority,due_at,data,status,sent_at) VALUES('other',1,'checkin',3,?,'{}','sent',?)",store.now(),store.now());
+  await send();assert.equal(sent.length,0);const task=store.one("SELECT * FROM outbox WHERE kind='homework'");assert.equal(task.due_at,store.now()+day);
+  blocks.homework(1,'lesson-1','done');advance(day);await send();assert.equal(sent.length,0);
+  assert.equal(store.one('SELECT status FROM outbox WHERE key=?',task.key).status,'cancelled');
+});
+
+test('changing time zone before delivery waits for the current local evening', async t => {
+  const {store,reminders,profiles,member,sent,send,advance}=setup(t);
+  reminders.setPreferences(1,{enabled:1});advance(3*day);reminders.plan();profiles.saveField(1,'zone','+00:00');
+  advance(day-5*60_000);await send();assert.equal(sent.length,0);
+  const job=store.one("SELECT * FROM outbox WHERE kind='homework'");assert.equal(job.due_at,Date.parse('2026-12-05T18:00:00Z'));
+  advance(job.due_at-store.now());await send();assert.equal(sent.length,1);assert.equal(JSON.parse(job.data).enrollment_id,member.id);
+});
+
+test('after-training follow-up defers through quiet hours and honours weekly cap', async t => {
+  const {store,reminders,profiles,member,sent,send,advance}=setup(t);
+  store.run("UPDATE learning_catalogs SET content=json_set(content,'$.lessons[0].practiceType','training')");
+  reminders.setPreferences(1,{enabled:1});profiles.saveSlot(1,{weekday:4,start:19*60,end:20*60});
+  advance(day);reminders.plan();const job=store.one("SELECT * FROM outbox WHERE kind='training'");
+  assert.equal(job.due_at,Date.parse('2026-12-03T18:00:00Z'));assert.equal(job.expires_at,job.due_at+day);
+  advance(job.due_at-store.now());await send();assert.equal(sent.length,0);
+  const deferred=store.one('SELECT * FROM outbox WHERE key=?',job.key);assert.equal(deferred.due_at,Date.parse('2026-12-04T06:00:00Z'));
+  for(let i=1;i<=3;i++) store.run("INSERT INTO outbox(key,recipient,kind,priority,due_at,data,status,sent_at) VALUES(?,1,'checkin',3,?,'{}','sent',?)",'cap:'+i,store.now(),store.now()-i*day);
+  advance(deferred.due_at-store.now());await send();assert.equal(sent.length,0);assert.equal(store.one('SELECT status FROM outbox WHERE key=?',job.key).status,'cancelled');
+  assert.equal(JSON.parse(job.data).enrollment_id,member.id);
 });
