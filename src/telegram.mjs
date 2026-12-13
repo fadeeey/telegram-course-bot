@@ -107,7 +107,7 @@ export function openNavigation(file, botId) {
   };
 }
 
-export function telegramDialog(call, username, demo, navigation = new Map(), { courseFlow, paidDemo, media = new Map(), release = false, localApi = false, learning = false, retireTemporary } = {}) {
+export function telegramDialog(call, username, demo, navigation = new Map(), { courseFlow, paidDemo, media = new Map(), release = false, localApi = false, learning = false, retireTemporary, isInvoiceNotice } = {}) {
   const cachedVideos = new Map();
 
   async function retire(chat, messageId, wasPaid = false) {
@@ -265,7 +265,8 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
       const chat = query.from.id;
       const answer = { callback_query_id: query.id };
       let acknowledged = false;
-      if (navigation.get(chat) !== query.message.message_id || !query.message.message_id) {
+      const notice = learning && isInvoiceNotice?.(chat, query.message.message_id, query.data) === true;
+      if ((navigation.get(chat) !== query.message.message_id || !query.message.message_id) && !notice) {
         answer.text = "Откройте актуальное меню командой /start.";
       } else if (typeof query.data !== "string" || textActions.has(query.data) ||
         (learning && (query.data === "input" || query.data.startsWith("telegram:")))) {
@@ -311,7 +312,8 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
             await sendText(chat, content);
           } else if (content?.hidePaid && (query.message.video || query.message.document || navigation.clip?.(chat) === "paid")) {
             await showVideo(chat, query.message, { ...content, clip: "demo" });
-          } else if (content) await editScreen(chat, query.message, content);
+          } else if (content && notice) await sendText(chat, content);
+          else if (content) await editScreen(chat, query.message, content);
           else answer.text = "Эта кнопка устарела. Откройте меню командой /start.";
           if (content) await retireTemporary?.(call, chat, navigation.get(chat)).catch(() => {});
         } catch (error) {
@@ -584,14 +586,14 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
       if (recipient != null && String(recipient) !== String(liveTest.id)) throw new Error("Реальная оплата ограничена одним чатом.");
       return call(method, params, timeout);
     } : call;
-    const handle = telegramDialog(restrictedCall, bot.username, new Blob([payload], { type: "video/mp4" }), navigation, { courseFlow, paidDemo, media, release, localApi, learning, retireTemporary: learningApp?.outbox.retireTemporary });
+    const handle = telegramDialog(restrictedCall, bot.username, new Blob([payload], { type: "video/mp4" }), navigation, { courseFlow, paidDemo, media, release, localApi, learning, retireTemporary: learningApp?.outbox.retireTemporary, isInvoiceNotice: learningApp?.isInvoiceNotice });
     const demoCall = (method, params, timeout) => {
       const recipient = params instanceof FormData ? params.get("chat_id") : params?.chat_id;
       if (recipient != null && String(recipient) !== demoId) throw new Error("Предпросмотр ограничен одним чатом.");
       return call(method, params, timeout);
     };
     const demoHandle = demoApp && telegramDialog(demoCall, bot.username, new Blob([payload], { type: "video/mp4" }), demoNavigation, {
-      courseFlow: demoApp.handle, media, release: true, localApi, learning: true, retireTemporary: demoApp.outbox.retireTemporary,
+      courseFlow: demoApp.handle, media, release: true, localApi, learning: true, retireTemporary: demoApp.outbox.retireTemporary, isInvoiceNotice: demoApp.isInvoiceNotice,
     });
     const allowedLiveUpdate = update => {
       const m = update.message, q = update.callback_query;

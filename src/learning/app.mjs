@@ -84,6 +84,21 @@ export function createLearningApplication(path, {
       return handlePayment(id, action, input, context);
     };
 
+    function isInvoiceNotice(id, messageId, action) {
+      if (!payments || (payment.mode === "paykeeper-live-test" && id !== payment.allowedOwner) ||
+          !Number.isSafeInteger(messageId) || messageId <= 0 || typeof action !== "string") return false;
+      const match = /^provider-(parent|athlete):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(action);
+      if (!match) return false;
+      const [, role, orderId] = match;
+      return Boolean(store.one(`SELECT 1 FROM outbox b
+        JOIN orders o ON o.id=json_extract(b.data,'$.order_id')
+        JOIN learning_provider_invoices i ON i.order_id=o.id
+        WHERE b.key=? AND b.kind='payment-invoice' AND b.status='sent' AND b.recipient=? AND b.message_id=?
+          AND o.id=? AND o.buyer_id=? AND o.buyer_role=? AND i.owner_id=o.buyer_id AND i.buyer_role=o.buyer_role
+          AND i.amount=o.amount AND i.currency='RUB' AND i.invoice IS NOT NULL`,
+        `payment-invoice:${orderId}`, id, messageId, orderId, id, role));
+    }
+
     function prepareNotice(job) {
             if (job.kind === "payment-receipt") {
               const receipt = store.one("SELECT i.receipt_url FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id WHERE i.order_id=? AND i.owner_id=? AND i.receipt_url IS NOT NULL AND o.status='paid'", job.data.order_id, job.recipient);
@@ -135,7 +150,7 @@ export function createLearningApplication(path, {
       tick(); paymentTick();
       return async () => { stopped = true; wakePayment = () => {}; clearInterval(timer); await Promise.all([running, paymentRunning]); };
     }
-    return { handle, payments, startWorker, prepareNotice, store, family, profiles, blocks, outbox, reminders, support, audience, close: store.close };
+    return { handle, payments, startWorker, prepareNotice, isInvoiceNotice, store, family, profiles, blocks, outbox, reminders, support, audience, close: store.close };
   } catch (error) {
     store.close();
     throw error;
