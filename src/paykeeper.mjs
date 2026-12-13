@@ -27,6 +27,7 @@ export function providerInstant(value, timeZone = "Europe/Moscow") {
 export function paykeeperClient(options, fetcher = fetch) { return createClient(options, fetcher, false); }
 export function paykeeperLearningSandboxClient(options, fetcher = fetch) { return createClient(options, fetcher, false, false, true); }
 export function paykeeperLearningLiveTestClient(options, fetcher = fetch) { return createClient(options, fetcher, false, false, true); }
+export function paykeeperLearningLiveClient(options, fetcher = fetch) { return createClient(options, fetcher, false, false, true); }
 export function demoGateway(method = "sbp") {
   if (method === "sbp") return "sbp_testgw";
   if (method === "card") return "testgw";

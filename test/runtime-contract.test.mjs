@@ -60,14 +60,17 @@ test('callback wildcard requires the sandbox deployment contract', () => {
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
 });
 
-test('production permits only learning with sandbox payment', () => {
+test('production permits only explicitly confirmed live learning payment', () => {
   const f = fixture(); try {
     f.c.environment = 'production'; f.save(); assert.throws(() => loadContract(f.env));
     f.c.courseMode = 'learning'; f.c.paymentMode = 'public-demo'; f.save();
     const env = { ...f.env, TELEGRAM_COURSE_MODE: 'learning', COURSE_MEDIA_DIR: f.media, LEARNING_PAYMENT_MODE: 'public-demo' };
     assert.throws(() => loadContract(env));
-    f.c.paymentMode = 'sandbox'; f.save(); env.LEARNING_PAYMENT_MODE = 'sandbox';
+    f.c.paymentMode = 'sandbox'; f.save(); env.LEARNING_PAYMENT_MODE = 'sandbox'; assert.throws(() => loadContract(env));
+    f.c.paymentMode = 'paykeeper-live'; f.save(); Object.assign(env, {LEARNING_PAYMENT_MODE:'paykeeper-live',PAYKEEPER_LIVE_CONFIRMED:'1',PAYKEEPER_TERMINAL_MODE:'live',PAYKEEPER_FISCAL_PROFILE:'service_full_no_vat',PAYKEEPER_TERMINAL_URL:'https://merchant.example/',PAYKEEPER_API_LOGIN:'fixture',PAYKEEPER_API_PASSWORD:'fixture'});
     assert.equal(loadContract(env).environment, 'production');
+    f.c.telegramApi='local'; f.save(); assert.equal(loadContract({...env,TELEGRAM_LOCAL_API:'1'}).telegramApi,'local');
+    assert.throws(() => loadContract({...env,TELEGRAM_LOCAL_API:'1',PAYKEEPER_LIVE_TEST_RUN_ID:'x'}));
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
 });
 
