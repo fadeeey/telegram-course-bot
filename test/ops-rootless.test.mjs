@@ -290,15 +290,20 @@ test('production local API requires the explicit project policy and immutable sa
 
 test('production restic repository must be exact, private and disjoint from staging', async () => {
   const { checkRootlessRepository } = await import('../tools/ops/rootless-host.mjs');
-  const { mkdtemp, mkdir, chmod, rm } = await import('node:fs/promises');
+  const { mkdtemp, mkdir, chmod, chown, rm } = await import('node:fs/promises');
   const { homedir } = await import('node:os'); const { join } = await import('node:path');
   const home = await mkdtemp(join(homedir(), '.restic-prod-'));
   const prod = join(home, '.local/share/telegram-runtime/restic-production');
+  const processUid = process.getuid(), uid = processUid === 0 ? 1000 : processUid;
   try {
     await mkdir(prod, { recursive: true, mode: 0o700 }); await chmod(prod, 0o700);
-    assert.equal(await checkRootlessRepository(prod, { environment: 'production', uid: process.getuid(), home }), true);
-    await assert.rejects(checkRootlessRepository(prod, { environment: 'staging', uid: process.getuid(), home }));
-    await assert.rejects(checkRootlessRepository(prod + '-other', { environment: 'production', uid: process.getuid(), home }));
-    await chmod(prod, 0o755); await assert.rejects(checkRootlessRepository(prod, { environment: 'production', uid: process.getuid(), home }));
+    if (processUid === 0) {
+      await assert.rejects(checkRootlessRepository(prod, { environment: 'production', uid: processUid, home }));
+      await chown(prod, uid, -1);
+    }
+    assert.equal(await checkRootlessRepository(prod, { environment: 'production', uid, home }), true);
+    await assert.rejects(checkRootlessRepository(prod, { environment: 'staging', uid, home }));
+    await assert.rejects(checkRootlessRepository(prod + '-other', { environment: 'production', uid, home }));
+    await chmod(prod, 0o755); await assert.rejects(checkRootlessRepository(prod, { environment: 'production', uid, home }));
   } finally { await rm(home, { recursive: true, force: true }); }
 });
