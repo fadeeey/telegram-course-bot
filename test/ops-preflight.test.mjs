@@ -62,6 +62,10 @@ test('live-test preflight requires staging contract and protected valid configur
     const valid = 'LEARNING_PAYMENT_MODE=paykeeper-live-test\nPAYKEEPER_LIVE_TEST_CONFIRMED=1\nPAYKEEPER_LIVE_TEST_TELEGRAM_ID=11\nPAYKEEPER_TERMINAL_MODE=live\nPAYKEEPER_FISCAL_PROFILE=service_full_no_vat\nPAYKEEPER_TERMINAL_URL=https://merchant.example/\nPAYKEEPER_API_LOGIN=fixture\nPAYKEEPER_API_PASSWORD=fixture\n';
     const args = { image: `ghcr.io/example/bot@sha256:${'a'.repeat(64)}`, registry: 'ghcr.io/example/bot', contractFile, contentDir, environment: 'staging', secretFile };
     await writeFile(secretFile, valid); assert.equal((await preflight(args)).paymentMode, 'paykeeper-live-test');
+    await writeFile(secretFile, valid + 'PAYKEEPER_LIVE_TEST_RUN_ID=sbp-2\n'); assert.equal((await preflight(args)).paymentMode, 'paykeeper-live-test');
+    await writeFile(secretFile, valid + 'PAYKEEPER_LIVE_TEST_RUN_ID=../bad\n'); await assert.rejects(preflight(args));
+    c.paymentMode = 'sandbox'; await writeFile(contractFile, JSON.stringify(c)); await writeFile(secretFile, 'PAYKEEPER_LIVE_TEST_RUN_ID=sbp-2\n'); await assert.rejects(preflight(args));
+    c.paymentMode = 'paykeeper-live-test'; await writeFile(contractFile, JSON.stringify(c));
     await writeFile(secretFile, valid + 'PAYKEEPER_SANDBOX_CONFIRMED=1\n'); await assert.rejects(preflight(args));
     await writeFile(secretFile, valid.replace('PAYKEEPER_LIVE_TEST_TELEGRAM_ID=11', 'PAYKEEPER_LIVE_TEST_TELEGRAM_ID=0')); await assert.rejects(preflight(args));
     c.environment = 'production'; await writeFile(contractFile, JSON.stringify(c)); await assert.rejects(preflight({ ...args, environment: 'production' }));

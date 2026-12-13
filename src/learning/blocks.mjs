@@ -89,9 +89,9 @@ export function createBlocks(store, { access, media = new Map(), profile = () =>
   function homework(id,bid,status){return tx(()=>{const {a,l,p}=available(id,bid,true);const t=transition('homework',p,'Сначала посмотрите видео и подтвердите просмотр.');requireThat(['done','later','partial','difficulty'].includes(status),'Выберите состояние задания кнопкой.');if(p.completed_at==null && p.homework_status!==status){run('UPDATE block_progress SET homework_status=? WHERE enrollment_id=? AND block_id=?',status,a.id,bid);store.event('homework_status',id,{block_id:bid,status});record(id,t,bid);}if(status==='done' && p.completed_at==null)complete(id,a,l,{...p,homework_status:'done'});return progress(id,bid);});}
   function finish(id,bid){return tx(()=>{const {a,p,l}=available(id,bid,true);if(p.completed_at==null)complete(id,a,l,p);return progress(id,bid);});}
   const footer=()=>[[button('← Назад','blocks'),menu],[help]];
-  function neighbours(id,bid){const a=member(id),steps=overview(id).steps,index=steps.findIndex(s=>s.id===bid);return [
-    index>0 && (a.role==='parent'||steps[index-1].state!=='locked') && button('← Предыдущий блок',`block:${steps[index-1].id}`),
-    index+1<steps.length && (a.role==='parent'||steps[index+1].state!=='locked') && button('Следующий блок →',`block:${steps[index+1].id}`)
+  function neighbours(id,bid,target='block'){const a=member(id),steps=overview(id).steps,index=steps.findIndex(s=>s.id===bid);return [
+    index>0 && (a.role==='parent'||steps[index-1].state!=='locked') && button('← Предыдущий блок',`${target}:${steps[index-1].id}`),
+    index+1<steps.length && (a.role==='parent'||steps[index+1].state!=='locked') && button('Следующий блок →',`${target}:${steps[index+1].id}`)
   ].filter(Boolean);}
   function card(id,bid){const a=member(id),lessons=catalogFor(a),l=lessonFor(a,bid),p=progress(id,bid);if(p.state==='locked'&&a.role!=='parent'){
     const state=overview(id),nearest=state.steps.find(s=>s.state!=='completed'),availableStep=state.steps.find(s=>s.state!=='locked'&&s.id!==bid);
@@ -106,7 +106,8 @@ export function createBlocks(store, { access, media = new Map(), profile = () =>
     const stage=a.role==='parent'?'':p.completed_at!=null?'\n\nБлок завершён.':p.watched_at!=null?`\n\nВидео просмотрено. Задание: ${statusText[p.homework_status]??'ещё не отмечено'}.`:p.started_at!=null?'\n\nВидео открыто. Подтвердите просмотр, чтобы перейти к заданию.':'';
     return screen(`${l.title} · ${l.topic}\n\n${l.summary}${stage}${a.role==='parent'?'\n\nБиблиотека родителя. Действия не меняют прогресс.':''}`,...rows,neighbours(id,bid),...footer(a));
   }
-  function assignment(id,bid){const {a,l,p}=available(id,bid);requireThat(a.role==='parent'||p.watched_at!=null,'Сначала подтвердите просмотр видео.');const statusText={done:'Выполнил',later:'Позже',partial:'Частично',difficulty:'Возникла сложность'};const stage=a.role==='parent'?'':`\n\nВидео просмотрено. Задание: ${statusText[p.homework_status]??'ещё не отмечено'}.`;return screen(`${l.title} · домашнее задание\n\n${l.practice}${stage}`,...(a.role==='parent'||p.completed_at!=null?[]:[[button('Выполнил',`hw:${bid}:done`,'success'),button('Продолжу позже',`hw:${bid}:later`)]]),[button('Нужна помощь',`support-homework:${bid}`)],[button('← Назад',`block:${bid}`)]);}
+  function assignment(id,bid){const {a,l,p}=available(id,bid);requireThat(a.role==='parent'||p.watched_at!=null,'Сначала подтвердите просмотр видео.');const statusText={done:'Выполнил',later:'Позже',partial:'Частично',difficulty:'Возникла сложность'};const stage=a.role==='parent'?'':`\n\nВидео просмотрено. Задание: ${statusText[p.homework_status]??'ещё не отмечено'}.`;return screen(`${l.title} · домашнее задание\n\n${l.practice}${stage}`,...(a.role==='parent'||p.completed_at!=null?[]:[[button('Выполнил',`hw:${bid}:done`,'success'),button('Продолжу позже',`hw:${bid}:later`)]]),[button('Нужна помощь',`support-homework:${bid}`)],...navigation(id,bid),[button('← Назад',`block:${bid}`)]);}
+  function navigation(id,bid){const row=neighbours(id,bid,'video');return row.length?[row]:[];}
   function handle({id,action,clear}){
     const a=access(id);if((action==='course'||action==='start')&&!a)return;
     if(['course','start'].includes(action)){
@@ -123,7 +124,7 @@ export function createBlocks(store, { access, media = new Map(), profile = () =>
     if(action==='blocks'){const memberView=member(id);return screen('Блоки курса',...overview(id).steps.map(s=>[button(`${s.state==='locked'&&memberView.role!=='parent'?'🔒 ':s.state==='completed'?'✓ ':''}${s.title}`,`block:${s.id}`)]),[button('← Назад','course')],[help]);}
     const [op,bid,status]=action.split(':');if(!['block','video','watch','homework','hw','finish','notes'].includes(op))return;
     if(op==='block')return card(id,bid);
-    if(op==='video'){const memberView=member(id),opened=open(id,bid);return {...screen(`${opened.lesson.title} · ${opened.lesson.topic}`,...(memberView.role==='parent'?[]:[[button('Я посмотрел',`watch:${bid}`,'success')]]),[button('← Назад',`block:${bid}`)],[menu],[help]),clip:opened.clip,restricted:true};}
+    if(op==='video'){const memberView=member(id),opened=open(id,bid);return {...screen(`${opened.lesson.title} · ${opened.lesson.topic}`,...(memberView.role==='parent'?[]:[[opened.progress.watched_at!=null?button('К заданию',`homework:${bid}`,'primary'):button('Я посмотрел',`watch:${bid}`,'success')]]),...navigation(id,bid),[button('← Назад',`block:${bid}`)],[menu],[help]),clip:opened.clip,restricted:true};}
     if(op==='notes'){const view=card(id,bid);return {...view,text:'Конспекты больше недоступны. Откройте материалы блока.\n\n'+view.text};}
     if(op==='watch'){watch(id,bid);return assignment(id,bid);}
     if(op==='homework')return assignment(id,bid);

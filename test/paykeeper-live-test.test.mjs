@@ -11,6 +11,8 @@ test('live test rejects absent opt-in, invalid ID, conflicting settings and non-
   for (const [key, value] of [['PAYKEEPER_LIVE_TEST_CONFIRMED',''], ['PAYKEEPER_LIVE_TEST_TELEGRAM_ID','0'], ['PAYKEEPER_LIVE_TEST_TELEGRAM_ID','11,12'], ['PAYKEEPER_API_PASSWORD',''], ['PAYKEEPER_TERMINAL_URL','http://merchant.example/'], ['PAYKEEPER_TERMINAL_URL','https://demo.paykeeper.ru/'], ['PAYKEEPER_SANDBOX_CONFIRMED','1'], ['PAYKEEPER_SANDBOX_PSTYPE','sbp'], ['PAYKEEPER_POST_SECRET','secret'], ['PAYKEEPER_FISCAL_PROFILE','']]) {
     assert.throws(() => validateLiveTest(contract, { ...env, [key]: value }));
   }
+  for (const runId of ['', '../sbp', 'a b', 'a'.repeat(65), 'тест']) assert.throws(() => validateLiveTest(contract, { ...env, PAYKEEPER_LIVE_TEST_RUN_ID: runId }));
+  assert.equal(validateLiveTest(contract, { ...env, PAYKEEPER_LIVE_TEST_RUN_ID: 'sbp-2' }).runId, 'sbp-2');
   assert.throws(() => validateLiveTest({ ...contract, environment: 'production' }, env));
   assert.throws(() => validateLiveTest({ ...contract, courseMode: 'demo' }, env));
   assert.throws(() => validateLiveTest({ ...contract, paymentMode: 'sandbox' }, env));
@@ -93,4 +95,13 @@ test('live AMD checkout reserves the same fixed amount', async () => {
     const screen = await app.handle(11, 'input', 'AMD-TEST'); assert.match(screen.text, /100 ₽/);
     const order = app.store.pendingOrder(11); assert.equal(order.category, 'amd'); assert.equal(order.amount, 10000);
   } finally { app.close(); }
+});
+
+test('independent live profiles generate distinct provider order references', () => {
+  const options={secret:'fixture',botId:1,config:{environment:'paykeeper-live-test',standardPrice:10000,amdPrice:10000},payment:{mode:'paykeeper-live-test',terminal:env.PAYKEEPER_TERMINAL_URL,method:'',client:{},fiscalProfile:env.PAYKEEPER_FISCAL_PROFILE,allowedOwner:11}};
+  const apps=[createLearningApplication(':memory:',options),createLearningApplication(':memory:',options)];
+  try {
+    const refs=apps.map(app=>{app.store.observe({id:11});const order=app.store.checkout(11,{buyerRole:'parent'});return app.payments.reserve(11,order.id,'parent').ref;});
+    assert.match(refs[0],/^KURS-[0-9a-f-]{36}$/);assert.notEqual(refs[0],refs[1]);
+  } finally {for(const app of apps)app.close();}
 });

@@ -467,6 +467,7 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
     username, previewId: demoId, previewMethod: process.env.PAYKEEPER_DEMO_PREVIEW_METHOD });
   const privateNamespace = privateSandboxNamespace({ paymentMode: process.env.LEARNING_PAYMENT_MODE, courseMode: process.env.TELEGRAM_COURSE_MODE || "off", previewId: demoId, previewMethod: process.env.PAYKEEPER_DEMO_PREVIEW_METHOD, terminalMode: process.env.PAYKEEPER_TERMINAL_MODE, terminal: process.env.PAYKEEPER_TERMINAL_URL, login: process.env.PAYKEEPER_API_LOGIN, password: process.env.PAYKEEPER_API_PASSWORD, confirmed: process.env.PAYKEEPER_SANDBOX_CONFIRMED, pstype: process.env.PAYKEEPER_SANDBOX_PSTYPE });
   const liveTest = contract?.paymentMode === "paykeeper-live-test" ? validateLiveTest(contract, process.env) : undefined;
+  if (!liveTest && process.env.PAYKEEPER_LIVE_TEST_RUN_ID !== undefined) throw new Error("Проверьте настройки реального платёжного теста.");
   const fiscalProfile = sandboxFiscalProfile(process.env.PAYKEEPER_FISCAL_PROFILE, Boolean(privateNamespace || liveTest));
   const simulatedPayment = contract?.environment === "staging" && contract.courseMode === "learning" && contract.paymentMode === "simulated" && process.env.LEARNING_PAYMENT_MODE === "simulated";
   if (process.env.LEARNING_PAYMENT_MODE && !publicNamespace && !privateNamespace && !simulatedPayment && !liveTest) throw new Error("Проверьте режим оплаты.");
@@ -505,8 +506,10 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
   mkdirSync(dirname(stateFile), { recursive: true, mode: 0o700 });
   const stateDir = dirname(stateFile);
   const liveNamespace = liveTest ? "paykeeper-live-test-v1-" + createHash("sha256").update(`${bot.id}:${liveTest.id}:${liveTest.origin}`).digest("hex") : undefined;
-  const isolatedName = liveNamespace || publicNamespace || privateNamespace || (simulatedPayment ? "learning-simulated-staging-v1" : undefined);
+  const runNamespace = liveTest?.runId !== undefined ? "paykeeper-live-test-run-v1-" + createHash("sha256").update(JSON.stringify([liveNamespace, liveTest.runId])).digest("hex") : liveNamespace;
+  const isolatedName = runNamespace || publicNamespace || privateNamespace || (simulatedPayment ? "learning-simulated-staging-v1" : undefined);
   const learningStateDir = isolatedName ? isolatedDirectory(stateDir, isolatedName) : stateDir;
+  const liveQueueDir = liveTest ? isolatedDirectory(stateDir, liveNamespace) : undefined;
   const navigation = openNavigation(join(learningStateDir, "telegram-navigation.sqlite"), bot.id);
   let courseStore;
   let learningApp;
@@ -595,8 +598,8 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
       return (m?.chat?.type === "private" && m.chat.id === liveTest.id && m.from?.id === liveTest.id && m.from?.is_bot !== true) ||
         (q?.message?.chat?.type === "private" && q.message.chat.id === liveTest.id && q.from?.id === liveTest.id && q.from?.is_bot !== true);
     };
-    const queueStateFile = liveTest ? join(learningStateDir, "telegram-offset.json") : stateFile;
-    updateQueue = openUpdateQueue(join(liveTest ? learningStateDir : stateDir, "telegram-updates-" + bot.id + ".sqlite"), bot.id, readOffset(queueStateFile, bot.id), liveTest ? { acceptUpdate: allowedLiveUpdate } : undefined);
+    const queueStateFile = liveTest ? join(liveQueueDir, "telegram-offset.json") : stateFile;
+    updateQueue = openUpdateQueue(join(liveTest ? liveQueueDir : stateDir, "telegram-updates-" + bot.id + ".sqlite"), bot.id, readOffset(queueStateFile, bot.id), liveTest ? { acceptUpdate: allowedLiveUpdate } : undefined);
     updateQueue.start(async (update) => {
       try {
         if (liveTest && !allowedLiveUpdate(update)) return;

@@ -13,10 +13,11 @@ export async function preflight({ image, registry, contractFile, contentDir, env
   if (![undefined, 'cloud', 'local'].includes(contract.telegramApi) || (contract.telegramApi === 'local' && environment !== 'staging')) throw Error('unapproved Telegram transport');
   if (!contract.bot || !Number.isSafeInteger(contract.bot.id) || contract.bot.id <= 0 || !/^[A-Za-z0-9_]{5,32}$/.test(contract.bot.username || '')) throw Error('invalid bot identity');
   if (contract.courseMode !== 'learning' || !(contract.paymentMode === 'sandbox' || (environment === 'staging' && ['simulated', 'paykeeper-live-test'].includes(contract.paymentMode)))) throw Error('unapproved mode');
-  if (contract.paymentMode === 'paykeeper-live-test') {
-    if (!secretFile) throw Error('missing live payment configuration');
+  if (contract.paymentMode === 'paykeeper-live-test' && !secretFile) throw Error('missing live payment configuration');
+  if (secretFile) {
     const env = parseEnv(await readFile(secretFile, 'utf8'));
-    validateLiveTest(contract, env);
+    if (contract.paymentMode === 'paykeeper-live-test') validateLiveTest(contract, env);
+    else if (env.PAYKEEPER_LIVE_TEST_RUN_ID !== undefined) throw Error('live payment run is not allowed in this mode');
   }
   const root = await realpath(contentDir), seen = new Set();
   for (const entry of contract.content) {
