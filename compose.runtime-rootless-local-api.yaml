@@ -1,4 +1,4 @@
-# Staging-only overlay, selected exclusively by rootless-host after trusted config validation.
+# Selected exclusively by rootless-host after trusted config validation.
 services:
   telegram:
     environment:
@@ -14,6 +14,7 @@ services:
     stop_grace_period: 60s
     pids_limit: 256
     mem_limit: 1024m
+    cpus: ${RUNTIME_CPUS:-0}
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     entrypoint:
@@ -49,5 +50,5 @@ services:
     logging:
       driver: none
 volumes:
-  api-data: { external: true, name: telegram-staging-api-data }
-  api-credentials: { external: true, name: telegram-staging-api-credentials }
+  api-data: { external: true, name: "telegram-${RUNTIME_ENVIRONMENT:?}-api-data" }
+  api-credentials: { external: true, name: "telegram-${RUNTIME_ENVIRONMENT:?}-api-credentials" }

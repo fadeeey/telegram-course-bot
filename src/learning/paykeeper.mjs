@@ -10,9 +10,10 @@ const matches = (value, invoice) => value?.orderid === invoice.ref && value.clie
   paymentAmount(value.pay_amount) === invoice.amount && (!value.currency || value.currency === invoice.currency);
 
 export function learningPaykeeper(store, { mode, client, secret, terminal, method = 'sbp', fiscalProfile, allowedOwner }, { onPurchase = () => {}, onInvoice = () => {}, onReceipt = () => {} } = {}) {
-  if (!['sandbox', 'demo-preview', 'public-demo', 'paykeeper-live-test'].includes(mode) || !client) throw new Error('Требуется явная конфигурация PayKeeper.');
-  if (fiscalProfile !== undefined && (!['sandbox', 'paykeeper-live-test'].includes(mode) || fiscalProfile !== 'service_full_no_vat')) throw new Error('Проверьте фискальный профиль PayKeeper.');
+  if (!['sandbox', 'demo-preview', 'public-demo', 'paykeeper-live-test', 'paykeeper-live'].includes(mode) || !client) throw new Error('Требуется явная конфигурация PayKeeper.');
+  if (fiscalProfile !== undefined && (!['sandbox', 'paykeeper-live-test', 'paykeeper-live'].includes(mode) || fiscalProfile !== 'service_full_no_vat')) throw new Error('Проверьте фискальный профиль PayKeeper.');
   if (mode === 'paykeeper-live-test' && (!Number.isSafeInteger(allowedOwner) || allowedOwner <= 0 || fiscalProfile !== 'service_full_no_vat' || secret || method)) throw new Error('Проверьте ограничения реальной оплаты.');
+  if (mode === 'paykeeper-live' && (allowedOwner !== undefined || fiscalProfile !== 'service_full_no_vat' || secret || method)) throw new Error('Проверьте настройки реальной оплаты.');
   const eligible = invoice => mode !== 'paykeeper-live-test' || (invoice?.owner_id === allowedOwner && invoice.amount === 10000 && invoice.currency === 'RUB');
   const demo = mode === 'demo-preview' || mode === 'public-demo';
   if (mode === 'public-demo' && method !== 'card') throw new Error('Проверьте настройки предпросмотра PayKeeper.');
@@ -129,7 +130,7 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
     return store.tx(() => {
       const current = invoiceFor(invoice.order_id);
       const order = store.one('SELECT * FROM orders WHERE id=?', invoice.order_id);
-      if (mode === 'paykeeper-live-test' && payment.status === 'refunded' && refund < invoice.amount) {
+      if (['paykeeper-live-test', 'paykeeper-live'].includes(mode) && payment.status === 'refunded' && refund < invoice.amount) {
         check(invoice, paymentId, 'partial_refund_review', payment.status, refund); return false;
       }
       if (payment.status === 'refunded' || refund >= invoice.amount) {

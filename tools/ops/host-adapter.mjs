@@ -22,7 +22,7 @@ export function createHostAdapter({ config, token, port, fetchImpl, extract, pre
     async preflight(c, environment) {
       preflightMode = undefined;
       const verified = await preflightImpl({ image: c.image, registry: config.imageRepository, contractFile: config.contractFile, contentDir: config.contentDir, secretFile: config.secretFile, environment });
-      if (!['sandbox', 'simulated', 'paykeeper-live-test'].includes(verified?.paymentMode) || (environment === 'production' && verified.paymentMode !== 'sandbox')) throw Error('unapproved preflight payment mode');
+      if (!['sandbox', 'simulated', 'paykeeper-live-test', 'paykeeper-live'].includes(verified?.paymentMode) || (environment === 'production' && verified.paymentMode !== (config.isolationPolicy === 'rootless-project' ? 'paykeeper-live' : 'sandbox')) || (environment === 'staging' && verified.paymentMode === 'paykeeper-live')) throw Error('unapproved preflight payment mode');
       preflightMode = verified.paymentMode;
       if (await port.pullAndCheckSpace(c) !== true) throw Error('pull or disk preflight failed');
     },

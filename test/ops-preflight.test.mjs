@@ -71,3 +71,18 @@ test('live-test preflight requires staging contract and protected valid configur
     c.environment = 'production'; await writeFile(contractFile, JSON.stringify(c)); await assert.rejects(preflight({ ...args, environment: 'production' }));
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('production live mode requires valid live credentials and permits the local API', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ops-production-live-'));
+  try {
+    const contentDir = join(dir, 'content'); await mkdir(contentDir); await writeFile(join(contentDir, 'lesson.pdf'), 'synthetic');
+    const c = { version: 1, environment: 'production', bot: { id: 1, username: 'test_bot' }, courseMode: 'learning', paymentMode: 'paykeeper-live', telegramApi: 'local', stateDir: '/var/lib/telegram-bot', contentRoot: '/app/course-media', content: [{ path: 'lesson.pdf', sha256: createHash('sha256').update('synthetic').digest('hex') }] };
+    const contractFile = join(dir, 'contract.json'), secretFile = join(dir, 'bot.env'); await writeFile(contractFile, JSON.stringify(c));
+    const valid = 'LEARNING_PAYMENT_MODE=paykeeper-live\nPAYKEEPER_LIVE_CONFIRMED=1\nPAYKEEPER_TERMINAL_MODE=live\nPAYKEEPER_FISCAL_PROFILE=service_full_no_vat\nPAYKEEPER_TERMINAL_URL=https://merchant.example/\nPAYKEEPER_API_LOGIN=fixture\nPAYKEEPER_API_PASSWORD=fixture\n';
+    const args = { image: `ghcr.io/example/bot@sha256:${'a'.repeat(64)}`, registry: 'ghcr.io/example/bot', contractFile, contentDir, environment: 'production', secretFile };
+    await writeFile(secretFile, valid); assert.equal((await preflight(args)).telegramApi, 'local');
+    for (const bad of [valid.replace('PAYKEEPER_LIVE_CONFIRMED=1', ''), valid + 'PAYKEEPER_LIVE_TEST_RUN_ID=one\n', valid.replace('service_full_no_vat', 'invalid')]) { await writeFile(secretFile, bad); await assert.rejects(preflight(args)); }
+    await assert.rejects(preflight({ ...args, secretFile: undefined }));
+    c.environment = 'staging'; await writeFile(contractFile, JSON.stringify(c)); await assert.rejects(preflight({ ...args, environment: 'staging' }));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

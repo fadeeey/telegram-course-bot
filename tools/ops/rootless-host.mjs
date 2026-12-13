@@ -4,7 +4,7 @@ import { lstat, readFile, mkdir, writeFile, mkdtemp, rm, statfs, access } from '
 import { userInfo } from 'node:os';
 import { dirname, join, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { createHostAdapter } from './host-adapter.mjs';
 import { deployTransaction } from './deploy-transaction.mjs';
@@ -29,15 +29,15 @@ async function protectedPath(path, uid, directory = false) {
 export async function checkRootlessRepository(value, { environment, uid, home }) {
   if (!['staging', 'production'].includes(environment)) throw Error('invalid environment');
   if (validResticRepository(value)) return true;
-  if (environment !== 'staging' || !Number.isInteger(uid) || uid < 1 || typeof home !== 'string' || !isAbsolute(home) || resolve(home) !== home || value !== join(home, '.local/share/telegram-runtime/restic-staging')) throw Error('invalid rootless restic repository');
+  if (!['staging', 'production'].includes(environment) || !Number.isInteger(uid) || uid < 1 || typeof home !== 'string' || !isAbsolute(home) || resolve(home) !== home || value !== join(home, `.local/share/telegram-runtime/restic-${environment}`)) throw Error('invalid rootless restic repository');
   await protectedPath(value, uid, true);
   const entry = await lstat(value);
-  if (entry.uid !== uid || (entry.mode & 0o7777) !== 0o700) throw Error('local staging repository must be private and account-owned');
+  if (entry.uid !== uid || (entry.mode & 0o7777) !== 0o700) throw Error('local repository must be private and account-owned');
   return true;
 }
 export function localApiSettings(config, environment) {
   if (config.localApiImage === undefined) return false;
-  if (environment !== 'staging' || typeof config.imageRepository !== 'string' || !/^ghcr\.io\/[a-z0-9._/-]+$/.test(config.imageRepository) || typeof config.localApiImage !== 'string' || !config.localApiImage.startsWith(config.imageRepository + '@sha256:') || !/^[a-f0-9]{64}$/.test(config.localApiImage.slice((config.imageRepository + '@sha256:').length))) throw Error('invalid local Telegram API image');
+  if (!(environment === 'staging' || (environment === 'production' && config.isolationPolicy === 'rootless-project')) || typeof config.imageRepository !== 'string' || !/^ghcr\.io\/[a-z0-9._/-]+$/.test(config.imageRepository) || typeof config.localApiImage !== 'string' || !config.localApiImage.startsWith(config.imageRepository + '@sha256:') || !/^[a-f0-9]{64}$/.test(config.localApiImage.slice((config.imageRepository + '@sha256:').length))) throw Error('invalid local Telegram API image');
   return true;
 }
 export async function loadRootlessConfig(environment, { uid, home }) {
@@ -45,17 +45,25 @@ export async function loadRootlessConfig(environment, { uid, home }) {
   const path = join(home, '.config/telegram-runtime', `${environment}.json`);
   await protectedPath(path, uid);
   const c = JSON.parse(await readFile(path, 'utf8'));
-  if (c.uid !== uid || (environment === 'production' && (!Number.isInteger(c.stagingUid) || c.stagingUid < 1 || c.stagingUid === uid))) throw Error('separate environment account required');
+  const projectPolicy = environment === 'production' && c.isolationPolicy === 'rootless-project' && c.backupPolicy === 'encrypted-local';
+  if (environment === 'production' && c.isolationPolicy !== undefined && !projectPolicy) throw Error('invalid isolation or backup policy');
+  if (projectPolicy) {
+    const expected = { directory: '.local/state/telegram-runtime/production', snapshotDir: '.local/state/telegram-runtime/production-snapshots', stagingDirectory: '.local/state/telegram-runtime/staging', resticRepository: '.local/share/telegram-runtime/restic-production', resticPasswordFile: '.config/telegram-runtime/restic-production-password', approvalFile: '.config/telegram-runtime/production-approval.json', composeFile: '.local/lib/telegram-runtime/compose.runtime-rootless.yaml', emptyEnvFile: '.config/telegram-runtime/empty.env', githubTokenFile: '.config/telegram-runtime/github-token' };
+    for (const [key, suffix] of Object.entries(expected)) if (c[key] !== join(home, suffix)) throw Error(`invalid ${key} for production project`);
+  }
+  if (c.uid !== uid || (environment === 'production' && !projectPolicy && (!Number.isInteger(c.stagingUid) || c.stagingUid < 1 || c.stagingUid === uid))) throw Error('separate environment account required');
   if (c.project !== `telegram-${environment}` || (!/^ghcr\.io\/[a-z0-9._/-]+$/.test(c.imageRepository || '') || !new RegExp(`^${c.imageRepository.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@sha256:[a-f0-9]{64}$`).test(c.helperImage || '')) || !Number.isSafeInteger(c.minFreeBytes) || c.minFreeBytes < 1) throw Error('invalid rootless configuration');
   if (localApiSettings(c, environment)) await protectedPath(join(installed, 'compose.runtime-rootless-local-api.yaml'), uid);
+  if (environment === 'production' && !projectPolicy && !validResticRepository(c.resticRepository)) throw Error('legacy production requires offsite repository');
   await checkRootlessRepository(c.resticRepository, { environment, uid, home });
   if (c.resticPath !== join(home, '.local/bin/restic')) throw Error('invalid restic executable path');
   for (const key of ['composeFile', 'emptyEnvFile', 'githubTokenFile', 'resticPasswordFile', 'approvalFile', 'resticPath']) await protectedPath(c[key], uid);
   await access(c.resticPath, constants.X_OK);
   for (const key of ['directory', 'snapshotDir', 'stagingDirectory']) await protectedPath(c[key], uid, true);
-  for (const file of ['tools/ops/rootless-helper.mjs', 'tools/ops/preflight.mjs', 'tools/ops/snapshot.mjs', 'src/runtime/live-test.mjs']) await protectedPath(join(installed, file), uid);
+  for (const file of ['tools/ops/rootless-helper.mjs', 'tools/ops/preflight.mjs', 'tools/ops/snapshot.mjs', 'src/runtime/live-test.mjs', ...(projectPolicy ? ['src/runtime/live.mjs'] : [])]) await protectedPath(join(installed, file), uid);
+  if (projectPolicy && (!/^[a-f0-9]{64}$/.test(c.liveValidatorSha256 || '') || createHash('sha256').update(await readFile(join(installed, 'src/runtime/live.mjs'))).digest('hex') !== c.liveValidatorSha256)) throw Error('live validator hash mismatch');
   if ((await readFile(c.emptyEnvFile, 'utf8')).trim()) throw Error('compose env file must be empty');
-  for (const key of ['githubTokenFile', 'resticPasswordFile']) if (((await lstat(c[key])).mode & 0o077) !== 0) throw Error('credential permissions invalid');
+  for (const key of ['githubTokenFile', 'resticPasswordFile', ...(projectPolicy ? ['approvalFile'] : [])]) if (((await lstat(c[key])).mode & 0o077) !== 0) throw Error('credential permissions invalid');
   return c;
 }
 export function createRootlessPort({ config: c, environment, uid, home, run = execFile }) {
@@ -68,9 +76,9 @@ export function createRootlessPort({ config: c, environment, uid, home, run = ex
   const volume = type => `telegram-${environment}-${type}`;
   const approved = (a, candidate) => candidate.rollbackFrom
     ? a.version === 1 && a.action === 'rollback' && a.environment === environment && a.fromImage === candidate.rollbackFrom && a.toImage === candidate.image && a.stateDir === volume('state') && a.contentDir === volume('content') && a.compatible === true
-    : a.version === 1 && a.environment === environment && a.runId === candidate.runId && a.digest === candidate.digest && a.stateDir === volume('state') && a.compatible === true;
+    : a.version === 1 && a.environment === environment && a.runId === candidate.runId && a.digest === candidate.digest && a.stateDir === volume('state') && (c.isolationPolicy !== 'rootless-project' || a.contentDir === volume('content')) && a.compatible === true;
   const helper = async (operation, args, mounts, destination) => {
-    const result = await docker(['create', '--pull', 'never', '--network', 'none', '--user', '1000:1000', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--memory', '256m', '--pids-limit', '64', ...(operation === 'preflight' ? ['--read-only'] : []), '--entrypoint', operation === 'snapshot' ? '/usr/bin/flock' : 'node', '--label', `com.docker.compose.project=${project}`, ...['rootless-helper.mjs', 'preflight.mjs', 'snapshot.mjs'].flatMap(file => ['--mount', `type=bind,src=${join(installed, 'tools/ops', file)},dst=/helpers/${file},readonly`]), ...['--mount', `type=bind,src=${join(installed, 'src/runtime/live-test.mjs')},dst=/src/runtime/live-test.mjs,readonly`], ...mounts, c.helperImage, ...(operation === 'snapshot' ? ['-n', '-x', '/state/.runtime.lock', 'node'] : []), '/helpers/rootless-helper.mjs', operation, ...args]);
+    const result = await docker(['create', '--pull', 'never', '--network', 'none', '--user', '1000:1000', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--memory', '256m', '--pids-limit', '64', ...(operation === 'preflight' ? ['--read-only'] : []), '--entrypoint', operation === 'snapshot' ? '/usr/bin/flock' : 'node', '--label', `com.docker.compose.project=${project}`, ...['rootless-helper.mjs', 'preflight.mjs', 'snapshot.mjs'].flatMap(file => ['--mount', `type=bind,src=${join(installed, 'tools/ops', file)},dst=/helpers/${file},readonly`]), ...['--mount', `type=bind,src=${join(installed, 'src/runtime/live-test.mjs')},dst=/src/runtime/live-test.mjs,readonly`], ...(environment === 'production' && c.isolationPolicy === 'rootless-project' ? ['--mount', `type=bind,src=${join(installed, 'src/runtime/live.mjs')},dst=/src/runtime/live.mjs,readonly`] : []), ...mounts, c.helperImage, ...(operation === 'snapshot' ? ['-n', '-x', '/state/.runtime.lock', 'node'] : []), '/helpers/rootless-helper.mjs', operation, ...args]);
     const id = result.stdout.trim();
     if (!/^[a-f0-9]{64}$/.test(id)) throw Error('invalid helper container ID');
     try {
@@ -114,8 +122,8 @@ export function createRootlessPort({ config: c, environment, uid, home, run = ex
       if (!approved(JSON.parse(await readFile(c.approvalFile, 'utf8')), candidate)) throw Error('explicit data compatibility approval required');
       await compose(candidate, ['config', '--quiet']); await compose(candidate, ['pull']);
       if (localApi) {
-        await docker(['volume', 'inspect', 'telegram-staging-api-data', 'telegram-staging-api-credentials']);
-        await docker(['run', '--rm', '--pull', 'never', '--network', 'none', '--read-only', '--user', '1000:1000', '--memory', '64m', '--pids-limit', '32', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--entrypoint', '/bin/sh', '--mount', 'type=volume,src=telegram-staging-api-data,dst=/data', '--mount', 'type=volume,src=telegram-staging-api-credentials,dst=/credentials,readonly', c.localApiImage, '-ec', "test -w /data; id=$(cat /credentials/api-id); hash=$(cat /credentials/api-hash); case \"$id\" in ''|*[!0-9]*) exit 1 ;; esac; if [ \"${#id}\" -gt 10 ] || [ \"$id\" -lt 1 ] || [ \"$id\" -gt 2147483647 ]; then exit 1; fi; case \"$hash\" in ''|*[!0-9a-fA-F]*) exit 1 ;; esac; [ \"${#hash}\" -eq 32 ]"]);
+        await docker(['volume', 'inspect', volume('api-data'), volume('api-credentials')]);
+        await docker(['run', '--rm', '--pull', 'never', '--network', 'none', '--read-only', '--user', '1000:1000', '--memory', '64m', '--pids-limit', '32', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--entrypoint', '/bin/sh', '--mount', `type=volume,src=${volume('api-data')},dst=/data`, '--mount', `type=volume,src=${volume('api-credentials')},dst=/credentials,readonly`, c.localApiImage, '-ec', "test -w /data; id=$(cat /credentials/api-id); hash=$(cat /credentials/api-hash); case \"$id\" in ''|*[!0-9]*) exit 1 ;; esac; if [ \"${#id}\" -gt 10 ] || [ \"$id\" -lt 1 ] || [ \"$id\" -gt 2147483647 ]; then exit 1; fi; case \"$hash\" in ''|*[!0-9a-fA-F]*) exit 1 ;; esac; [ \"${#hash}\" -eq 32 ]"]);
       }
       return this.backupPreflight();
     },
@@ -149,9 +157,9 @@ export function createRootlessPort({ config: c, environment, uid, home, run = ex
         catch (error) { if (i === 29) throw error; await new Promise(resolve => setTimeout(resolve, 2000)); }
       }
     },
-    async recordStagingEvidence(candidate, paymentMode) { if (!['sandbox', 'simulated', 'paykeeper-live-test'].includes(paymentMode)) throw Error('missing verified payment mode'); if (['simulated', 'paykeeper-live-test'].includes(paymentMode)) return true; await writeFile(join(c.directory, `staging-${candidate.runId}.json`), JSON.stringify({ version: 1, runId: candidate.runId, digest: candidate.digest, sequence: candidate.sequence, paymentMode }) + '\n', { mode: 0o600, flag: 'wx' }); return true; },
+    async recordStagingEvidence(candidate, paymentMode) { if (!['sandbox', 'simulated', 'paykeeper-live-test'].includes(paymentMode)) throw Error('missing verified payment mode'); if (paymentMode === 'simulated') return true; if (paymentMode === 'paykeeper-live-test') { await writeFile(join(c.directory, `staging-${candidate.runId}.json`), JSON.stringify({ version: 2, runId: candidate.runId, digest: candidate.digest, sequence: candidate.sequence, paymentMode }) + '\n', { mode: 0o600, flag: 'wx' }); return true; } await writeFile(join(c.directory, `staging-${candidate.runId}.json`), JSON.stringify({ version: 1, runId: candidate.runId, digest: candidate.digest, sequence: candidate.sequence, paymentMode }) + '\n', { mode: 0o600, flag: 'wx' }); return true; },
     async verifyStagingEvidence(candidate) {
-      try { const evidence = JSON.parse(await readFile(join(c.stagingDirectory, `staging-${candidate.runId}.json`), 'utf8')), ledger = JSON.parse(await readFile(join(c.stagingDirectory, 'ledger.json'), 'utf8')); return evidence.version === 1 && evidence.paymentMode === 'sandbox' && evidence.runId === candidate.runId && evidence.digest === candidate.digest && evidence.sequence === candidate.sequence && ledger.phase === 'committed' && ledger.sequence === candidate.sequence && ledger.current === candidate.image; } catch { return false; }
+      try { const evidence = JSON.parse(await readFile(join(c.stagingDirectory, `staging-${candidate.runId}.json`), 'utf8')), ledger = JSON.parse(await readFile(join(c.stagingDirectory, 'ledger.json'), 'utf8')); return (c.isolationPolicy === 'rootless-project' ? evidence.version === 2 && evidence.paymentMode === 'paykeeper-live-test' : evidence.version === 1 && evidence.paymentMode === 'sandbox') && evidence.runId === candidate.runId && evidence.digest === candidate.digest && evidence.sequence === candidate.sequence && ledger.phase === 'committed' && ledger.sequence === candidate.sequence && ledger.current === candidate.image; } catch { return false; }
     }
   };
 }

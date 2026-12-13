@@ -42,7 +42,7 @@ export function createLearningApplication(path, {
     const dialog = createLearningDialog(store, {
       botId, media, handlers: [support.handle, family.handle, profiles.handle, blocks.handle, reminders.handle, audience.handle],
       onPurchase, simulatedPayment, onPaymentRequest: (id, orderId, role, contact) => payments?.reserve(id, orderId, role, contact),
-      needsPaymentContact: orderId => payment?.fiscalProfile === "service_full_no_vat" && !store.one("SELECT 1 FROM learning_provider_invoices WHERE order_id=?", orderId), isFamilyGuest: family.hasInviteHistory, marketingEnabled: enabled, externalPayments: Boolean(payments), liveTestPayment: payment?.mode === "paykeeper-live-test",
+      needsPaymentContact: orderId => payment?.fiscalProfile === "service_full_no_vat" && !store.one("SELECT 1 FROM learning_provider_invoices WHERE order_id=?", orderId), isFamilyGuest: family.hasInviteHistory, marketingEnabled: enabled, externalPayments: Boolean(payments), liveTestPayment: ["paykeeper-live-test", "paykeeper-live"].includes(payment?.mode),
       access: family.access,
     });
     let wakePayment = () => {};

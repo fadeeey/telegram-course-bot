@@ -261,3 +261,49 @@ test('normal staging preflight selects local overlay and checks its volumes befo
     assert.equal(calls.some(x => x.args.includes('stop')), false);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('production project accepts only its exact committed live-test staging evidence', async () => {
+  const { createRootlessPort } = await import('../tools/ops/rootless-host.mjs');
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'production-evidence-'));
+  const candidate = { runId: 321, digest: 'sha256:' + 'a'.repeat(64), sequence: 4, image: 'ghcr.io/a/b@sha256:' + 'a'.repeat(64) };
+  try {
+    const staging = createRootlessPort({ config: { directory: dir }, environment: 'staging', uid: 1000, home: '/home/test' });
+    const production = createRootlessPort({ config: { stagingDirectory: dir, isolationPolicy: 'rootless-project' }, environment: 'production', uid: 1000, home: '/home/test' });
+    await writeFile(join(dir, 'ledger.json'), JSON.stringify({ phase: 'committed', sequence: 4, current: candidate.image }));
+    await staging.recordStagingEvidence(candidate, 'paykeeper-live-test');
+    assert.equal(await production.verifyStagingEvidence(candidate), true);
+    for (const altered of [{ ...candidate, runId: 322 }, { ...candidate, digest: 'sha256:' + 'b'.repeat(64) }, { ...candidate, sequence: 5 }, { ...candidate, image: 'ghcr.io/a/b@sha256:' + 'b'.repeat(64) }]) assert.equal(await production.verifyStagingEvidence(altered), false);
+    await writeFile(join(dir, 'ledger.json'), JSON.stringify({ phase: 'starting', sequence: 4, current: candidate.image }));
+    assert.equal(await production.verifyStagingEvidence(candidate), false);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('production local API requires the explicit project policy and immutable same-repository image', async () => {
+  const { localApiSettings } = await import('../tools/ops/rootless-host.mjs');
+  const imageRepository = 'ghcr.io/example/bot', localApiImage = imageRepository + '@sha256:' + 'a'.repeat(64);
+  assert.equal(localApiSettings({ imageRepository, localApiImage, isolationPolicy: 'rootless-project' }, 'production'), true);
+  assert.throws(() => localApiSettings({ imageRepository, localApiImage }, 'production'));
+  assert.throws(() => localApiSettings({ imageRepository, localApiImage: imageRepository + ':latest', isolationPolicy: 'rootless-project' }, 'production'));
+});
+
+test('production restic repository must be exact, private and disjoint from staging', async () => {
+  const { checkRootlessRepository } = await import('../tools/ops/rootless-host.mjs');
+  const { mkdtemp, mkdir, chmod, chown, rm } = await import('node:fs/promises');
+  const { homedir } = await import('node:os'); const { join } = await import('node:path');
+  const home = await mkdtemp(join(homedir(), '.restic-prod-'));
+  const prod = join(home, '.local/share/telegram-runtime/restic-production');
+  const processUid = process.getuid(), uid = processUid === 0 ? 1000 : processUid;
+  try {
+    await mkdir(prod, { recursive: true, mode: 0o700 }); await chmod(prod, 0o700);
+    if (processUid === 0) {
+      await assert.rejects(checkRootlessRepository(prod, { environment: 'production', uid: processUid, home }));
+      await chown(prod, uid, -1);
+    }
+    assert.equal(await checkRootlessRepository(prod, { environment: 'production', uid, home }), true);
+    await assert.rejects(checkRootlessRepository(prod, { environment: 'staging', uid, home }));
+    await assert.rejects(checkRootlessRepository(prod + '-other', { environment: 'production', uid, home }));
+    await chmod(prod, 0o755); await assert.rejects(checkRootlessRepository(prod, { environment: 'production', uid, home }));
+  } finally { await rm(home, { recursive: true, force: true }); }
+});

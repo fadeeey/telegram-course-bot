@@ -8,7 +8,7 @@ import { openStore } from "./store.mjs";
 import { telegramCourse } from "./telegram-course.mjs";
 import { coursePrice, releaseLessons } from "./course-release.mjs";
 import { releaseMedia } from "./release-media.mjs";
-import { loadContract, verifyBot, callbackListenHost, bindVerifiedMedia, validateLiveTest } from "./runtime/contract.mjs";
+import { loadContract, verifyBot, callbackListenHost, bindVerifiedMedia, validateLiveTest, validateLive } from "./runtime/contract.mjs";
 import { startHealth } from "./runtime/health.mjs";
 import { openUpdateQueue } from "./telegram-update-queue.mjs";
 import { armShutdownDeadline, closeServerOnAbort, cleanupAll } from "./runtime/shutdown.mjs";
@@ -213,7 +213,7 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
 
   const demoScreen = { clip: "demo", text: "Деморолик для проверки воспроизведения.", reply_markup: demoButtons };
   async function getScreen(chat, action, input, context) {
-    return await courseFlow?.(chat, action, input, context) ?? (Object.hasOwn(screens, action) ? screens[action] : undefined);
+    return await courseFlow?.(chat, action, input, context) ?? (!learning && Object.hasOwn(screens, action) ? screens[action] : undefined);
   }
 
   async function sendCommand(chat, action, input, context) {
@@ -470,9 +470,11 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
   const privateNamespace = privateSandboxNamespace({ paymentMode: process.env.LEARNING_PAYMENT_MODE, courseMode: process.env.TELEGRAM_COURSE_MODE || "off", previewId: demoId, previewMethod: process.env.PAYKEEPER_DEMO_PREVIEW_METHOD, terminalMode: process.env.PAYKEEPER_TERMINAL_MODE, terminal: process.env.PAYKEEPER_TERMINAL_URL, login: process.env.PAYKEEPER_API_LOGIN, password: process.env.PAYKEEPER_API_PASSWORD, confirmed: process.env.PAYKEEPER_SANDBOX_CONFIRMED, pstype: process.env.PAYKEEPER_SANDBOX_PSTYPE });
   const liveTest = contract?.paymentMode === "paykeeper-live-test" ? validateLiveTest(contract, process.env) : undefined;
   if (!liveTest && process.env.PAYKEEPER_LIVE_TEST_RUN_ID !== undefined) throw new Error("Проверьте настройки реального платёжного теста.");
-  const fiscalProfile = sandboxFiscalProfile(process.env.PAYKEEPER_FISCAL_PROFILE, Boolean(privateNamespace || liveTest));
+  const live = contract?.paymentMode === "paykeeper-live" ? validateLive(contract, process.env) : undefined;
+  if (!live && process.env.PAYKEEPER_LIVE_CONFIRMED !== undefined) throw new Error("Проверьте настройки реальной оплаты.");
+  const fiscalProfile = sandboxFiscalProfile(process.env.PAYKEEPER_FISCAL_PROFILE, Boolean(privateNamespace || liveTest || live));
   const simulatedPayment = contract?.environment === "staging" && contract.courseMode === "learning" && contract.paymentMode === "simulated" && process.env.LEARNING_PAYMENT_MODE === "simulated";
-  if (process.env.LEARNING_PAYMENT_MODE && !publicNamespace && !privateNamespace && !simulatedPayment && !liveTest) throw new Error("Проверьте режим оплаты.");
+  if (process.env.LEARNING_PAYMENT_MODE && !publicNamespace && !privateNamespace && !simulatedPayment && !liveTest && !live) throw new Error("Проверьте режим оплаты.");
   if (!token || !/^\d+:[A-Za-z0-9_-]+$/.test(token) || !username || !/^[A-Za-z0-9_]+$/.test(username)) {
     throw new Error("Нужны TELEGRAM_BOT_TOKEN и TELEGRAM_BOT_USERNAME в .env.");
   }
@@ -509,7 +511,8 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
   const stateDir = dirname(stateFile);
   const liveNamespace = liveTest ? "paykeeper-live-test-v1-" + createHash("sha256").update(`${bot.id}:${liveTest.id}:${liveTest.origin}`).digest("hex") : undefined;
   const runNamespace = liveTest?.runId !== undefined ? "paykeeper-live-test-run-v1-" + createHash("sha256").update(JSON.stringify([liveNamespace, liveTest.runId])).digest("hex") : liveNamespace;
-  const isolatedName = runNamespace || publicNamespace || privateNamespace || (simulatedPayment ? "learning-simulated-staging-v1" : undefined);
+  const productionNamespace = live ? "paykeeper-live-v1-" + createHash("sha256").update(`${bot.id}:${live.origin}`).digest("hex") : undefined;
+  const isolatedName = productionNamespace || runNamespace || publicNamespace || privateNamespace || (simulatedPayment ? "learning-simulated-staging-v1" : undefined);
   const learningStateDir = isolatedName ? isolatedDirectory(stateDir, isolatedName) : stateDir;
   const liveQueueDir = liveTest ? isolatedDirectory(stateDir, liveNamespace) : undefined;
   const navigation = openNavigation(join(learningStateDir, "telegram-navigation.sqlite"), bot.id);
@@ -530,6 +533,12 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
         payment = { mode: "public-demo", method: "card", terminal: "https://demo.paykeeper.ru", client: paykeeperPublicDemoClient(bot.username) };
         config = { environment: "learning-public-demo" };
         console.log("Изолированное публичное демо PayKeeper включено для всех аккаунтов.");
+      } else if (live) {
+        const { paykeeperLearningLiveClient } = await import("./paykeeper.mjs");
+        const terminal = process.env.PAYKEEPER_TERMINAL_URL;
+        const client = paykeeperLearningLiveClient({ terminal, login: process.env.PAYKEEPER_API_LOGIN, password: process.env.PAYKEEPER_API_PASSWORD, botUsername: bot.username, timeZone: process.env.PAYKEEPER_TIMEZONE, fiscalProfile });
+        payment = { mode: "paykeeper-live", method: "", terminal, client, fiscalProfile };
+        config = { environment: "paykeeper-live" };
       } else if (liveTest) {
         const { paykeeperLearningLiveTestClient } = await import("./paykeeper.mjs");
         const terminal = process.env.PAYKEEPER_TERMINAL_URL;
@@ -600,8 +609,8 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
       return (m?.chat?.type === "private" && m.chat.id === liveTest.id && m.from?.id === liveTest.id && m.from?.is_bot !== true) ||
         (q?.message?.chat?.type === "private" && q.message.chat.id === liveTest.id && q.from?.id === liveTest.id && q.from?.is_bot !== true);
     };
-    const queueStateFile = liveTest ? join(liveQueueDir, "telegram-offset.json") : stateFile;
-    updateQueue = openUpdateQueue(join(liveTest ? liveQueueDir : stateDir, "telegram-updates-" + bot.id + ".sqlite"), bot.id, readOffset(queueStateFile, bot.id), liveTest ? { acceptUpdate: allowedLiveUpdate } : undefined);
+    const queueStateFile = liveTest ? join(liveQueueDir, "telegram-offset.json") : live ? join(learningStateDir, "telegram-offset.json") : stateFile;
+    updateQueue = openUpdateQueue(join(liveTest ? liveQueueDir : live ? learningStateDir : stateDir, "telegram-updates-" + bot.id + ".sqlite"), bot.id, readOffset(queueStateFile, bot.id), liveTest ? { acceptUpdate: allowedLiveUpdate } : undefined);
     updateQueue.start(async (update) => {
       try {
         if (liveTest && !allowedLiveUpdate(update)) return;
