@@ -64,11 +64,11 @@ test('fixed offset changes scheduled reminder instants and invalidates old versi
     app.reminders.setPreferences(1,{enabled:1});
     app.profiles.saveSlot(1,{weekday:2,start:18*60,end:19*60});
     app.reminders.plan();
-    const old=app.store.one("SELECT * FROM outbox WHERE kind='training' AND data LIKE '%before%' LIMIT 1");
+    const old=app.store.one("SELECT * FROM outbox WHERE kind='training' AND data LIKE '%after%' LIMIT 1");
     assert.ok(old);
     app.profiles.saveField(1,'zone','+05:30'); app.reminders.plan();
-    const latest=app.store.one("SELECT * FROM outbox WHERE kind='training' AND data LIKE '%before%' ORDER BY rowid DESC LIMIT 1");
-    assert.equal(latest.due_at,Date.parse('2026-12-01T11:55:00Z'));
+    const latest=app.store.one("SELECT * FROM outbox WHERE kind='training' AND data LIKE '%after%' ORDER BY rowid DESC LIMIT 1");
+    assert.equal(latest.due_at,Date.parse('2026-12-01T14:30:00Z'));
     assert.equal(app.reminders.preparation({kind:'training',recipient:1,data:JSON.parse(old.data)}),undefined);
     assert.ok(app.profiles.profile(member.id).version > JSON.parse(old.data).profile_version);
   } finally {app.close();}

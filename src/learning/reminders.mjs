@@ -101,6 +101,10 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
     if (start > end && here.clock < end) return instant(here.date, end, zone);
     return now;
   }
+  function homeworkHandled(enrollment, block, except = "") {
+    return Boolean(store.one(`SELECT 1 FROM outbox WHERE kind='homework' AND status IN ('sent','uncertain','leased')
+      AND key<>? AND json_extract(data,'$.enrollment_id')=? AND json_extract(data,'$.block')=? LIMIT 1`, except, enrollment, block));
+  }
   function plansFor(id, access) {
     const now = store.now();
     const info = profiles.profile(access.id);
@@ -118,15 +122,22 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
     };
     if (current && ["training", "observation", "repetition"].includes(current.practiceType)) {
       for (const slot of trainingSlots) {
-        soft("training", current.id + ":before:" + slot.key, slot.start - config.trainingBeforeMinutes * minute, slot.start, { block: current.id, phase: "before" });
-        if (slot.end != null) soft("training", current.id + ":after:" + slot.key, slot.end + 20 * minute,
-          slot.end + config.trainingAfterMinutes * minute + 3 * 60 * minute, { block: current.id, phase: "after" });
+        const suffix = ":" + slot.key;
+        if (store.one(`SELECT 1 FROM outbox WHERE kind='training' AND status IN ('sent','uncertain','leased')
+          AND json_extract(data,'$.enrollment_id')=? AND json_extract(data,'$.block')=? AND substr(key,-length(?))=? LIMIT 1`, access.id, current.id, suffix, suffix)) continue;
+        if (slot.end == null) soft("training", "v2:" + current.id + ":before:" + slot.key, slot.start - config.trainingBeforeMinutes * minute, slot.start, { block: current.id, phase: "before", cadence: "training-v2" });
+        else {
+          const after = slot.end + config.trainingAfterMinutes * minute;
+          soft("training", "v2:" + current.id + ":after:" + slot.key, after, after + day, { block: current.id, phase: "after", cadence: "training-v2" });
+        }
       }
     }
     const due = instant(here.date, config.reminderHour, zone);
     const expires = instant(addDays(here.date, 1), 0, zone);
-    if (current && (current.practiceType === "reflection" || !trainingSlots.some(({ start }) => start >= now)) && now - step.watched_at >= day) {
-      soft("homework", current.id + ":" + here.date, due, expires, { block: current.id });
+    if (current && now - step.watched_at >= 3 * day && !homeworkHandled(access.id, current.id)) {
+      const at = due >= now ? due : instant(addDays(here.date, 1), config.reminderHour, zone);
+      outbox.enqueue({ key: `homework-once:${access.id}:${current.id}`, recipient: id, kind: "homework", dueAt: at,
+        data: { enrollment_id: access.id, block: current.id, cadence: "homework-v2", scheduled_date: local(at, zone).date } });
     }
     if (state.status === "pause" && Math.floor(Date.parse(here.date) / day) % 3 === 0) {
       soft("checkin", here.date, due, expires, {});
@@ -186,17 +197,33 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
     if (!["athlete", "shared"].includes(access?.role) || access.id !== data.enrollment_id) return;
     const p = preferences(recipient);
     const info = profiles.profile(access.id);
-    if (!p.enabled || info.version !== data.profile_version || JSON.parse(p.disabled).includes(kind)) return;
+    if (!p.enabled || (kind !== "homework" && info.version !== data.profile_version) || JSON.parse(p.disabled).includes(kind)) return;
+    if (kind === "homework" && (data.cadence !== "homework-v2" || homeworkHandled(access.id, data.block, job.key))) return;
+    if (kind === "training" && data.cadence !== "training-v2") return;
     if (p.muted_until > now) return;
     const here = local(now, info.zone);
     const last = instant(here.date, 0, info.zone);
     const week = instant(addDays(here.date, -6), 0, info.zone);
     const limits = store.one("SELECT count(*) weekly, sum(sent_at>=?) today FROM outbox WHERE recipient=? AND priority>=3 AND status='sent' AND sent_at>=?",
       last, recipient, week);
-    if (limits.today || limits.weekly >= config.maxWeeklyReminders) return;
     const state = blocks.overview(recipient);
     if (data.block && (state.current !== data.block || state.status !== "active" || state.steps.find((step) => step.id === data.block).homework_status === "done")) return;
     if (kind === "checkin" && state.status !== "pause") return;
+    if (kind === "homework") {
+      const step = state.steps.find(item => item.id === data.block);
+      if (step?.watched_at == null || now < step.watched_at + 3 * day) return;
+      const eligible = step.watched_at + 3 * day;
+      const eligibleDate = local(eligible, info.zone).date;
+      let firstEvening = instant(eligibleDate, config.reminderHour, info.zone);
+      if (firstEvening < eligible) firstEvening = instant(addDays(eligibleDate, 1), config.reminderHour, info.zone);
+      const scheduledEvening = instant(data.scheduled_date, config.reminderHour, info.zone);
+      if (Math.max(firstEvening, scheduledEvening) > now) return { dueAt: Math.max(firstEvening, scheduledEvening) };
+      const nextEvening = instant(addDays(here.date, 1), config.reminderHour, info.zone);
+      const practice = catalogFor(access.id)[data.block]?.practiceType;
+      const sameDayTraining = ["training", "observation", "repetition"].includes(practice) && trainingDates(access.id, info.zone, now).some(slot =>
+        local(slot.start, info.zone).date === here.date || (slot.end != null && local(slot.end, info.zone).date === here.date));
+      if (limits.today || limits.weekly >= config.maxWeeklyReminders || sameDayTraining) return { dueAt: nextEvening };
+    } else if (limits.today || limits.weekly >= config.maxWeeklyReminders) return;
     const name = info.preferred || info.name;
     const text = kind === "training"
       ? data.phase === "before" ? "На ближайшей тренировке можно попробовать практику из текущего блока. Она доступна на главной." : "Как прошла тренировка? Если успел попробовать практику, можешь отметить это в задании."
