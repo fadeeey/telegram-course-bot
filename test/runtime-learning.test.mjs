@@ -120,3 +120,46 @@ test('live-test runtime accepts only the configured private account and never co
   try { await run(controller.signal, { request }); assert.deepEqual(recipients, [11]); assert.equal(terminalCalls, 0); }
   finally { globalThis.fetch = previousFetch; for (const key of Object.keys(process.env)) delete process.env[key]; Object.assign(process.env, old); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('live run selects independent learning state while preserving the original queue and paid profile', { timeout: 10000 }, async () => {
+  const { createHash } = await import('node:crypto');
+  const { createLearningApplication } = await import('../src/learning/app.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'live-run-')), media = join(dir, 'media'); mkdirSync(media);
+  for (let i=1;i<=6;i++) copyFileSync(new URL('../assets/paid.mp4', import.meta.url), join(media, `lesson-${i}.mp4`));
+  const old = { ...process.env }, previousFetch = globalThis.fetch;
+  for (const key of Object.keys(process.env)) if (/^(TELEGRAM_|LEARNING_|PAYKEEPER_|COURSE_)/.test(key)) delete process.env[key];
+  const content = Array.from({length:6}, (_,i) => {const path=`lesson-${i+1}.mp4`;return {path,sha256:createHash('sha256').update(readFileSync(join(media,path))).digest('hex')};});
+  const contract = {version:1,environment:'staging',bot:{id:123456,username:'synthetic_bot'},courseMode:'learning',paymentMode:'paykeeper-live-test',stateDir:dir,contentRoot:media,content};
+  const file=join(dir,'contract.json');writeFileSync(file,JSON.stringify(contract));
+  Object.assign(process.env,{TELEGRAM_DEPLOY_CONTRACT:file,TELEGRAM_BOT_TOKEN:'123456:synthetic_test_token',TELEGRAM_BOT_USERNAME:'synthetic_bot',TELEGRAM_COURSE_MODE:'learning',TELEGRAM_STATE_FILE:join(dir,'offset.json'),COURSE_MEDIA_DIR:media,LEARNING_SECRET:'a'.repeat(64),LEARNING_PAYMENT_MODE:'paykeeper-live-test',PAYKEEPER_LIVE_TEST_CONFIRMED:'1',PAYKEEPER_LIVE_TEST_TELEGRAM_ID:'11',PAYKEEPER_TERMINAL_MODE:'live',PAYKEEPER_FISCAL_PROFILE:'service_full_no_vat',PAYKEEPER_TERMINAL_URL:'https://merchant.example/',PAYKEEPER_API_LOGIN:'fixture',PAYKEEPER_API_PASSWORD:'fixture'});
+  globalThis.fetch=async()=>{throw Error('unexpected merchant request');};
+  const hash=s=>createHash('sha256').update(s).digest('hex');
+  const legacy='paykeeper-live-test-v1-'+hash('123456:11:https://merchant.example');
+  const named='paykeeper-live-test-run-v1-'+hash(JSON.stringify([legacy,'sbp-2']));
+  const dbPath=name=>join(dir,name,'telegram-learning-123456.sqlite');
+  const appAt=name=>createLearningApplication(dbPath(name),{secret:'a'.repeat(64),botId:123456,media:new Map(Array.from({length:6},(_,i)=>[`lesson-${i+1}`,{}])),config:{environment:'paykeeper-live-test',standardPrice:10000,amdPrice:10000},payment:{mode:'paykeeper-live-test',terminal:'https://merchant.example/',method:'',client:{},fiscalProfile:'service_full_no_vat',allowedOwner:11}});
+  async function pollOnce(updateId) {
+    const controller=new AbortController(),sent=[],offsets=[];let polls=0;
+    const request=async(target,options)=>{const method=new URL(target).pathname.split('/').pop(),body=typeof options.body==='string'?JSON.parse(options.body):{};let result=true;
+      if(method==='getMe')result={id:123456,username:'synthetic_bot'};
+      else if(method==='getWebhookInfo')result={url:''};
+      else if(method==='sendMessage'){sent.push(body);result={message_id:1};}
+      else if(method==='getUpdates'){offsets.push(body.offset);if(++polls===1)result=[{update_id:updateId,message:{chat:{id:11,type:'private'},from:{id:11},text:'/start'}},{update_id:updateId+1,message:{chat:{id:12,type:'private'},from:{id:12},text:'/start'}}];else{const end=Date.now()+3000;while(!sent.length&&Date.now()<end)await new Promise(r=>setTimeout(r,5));controller.abort();result=[];}}
+      return new Response(JSON.stringify({ok:true,result}),{headers:{'content-type':'application/json'}});
+    };
+    await run(controller.signal,{request});assert.deepEqual(sent.map(x=>x.chat_id),[11]);return {sent,offsets};
+  }
+  try {
+    await pollOnce(1);
+    let app=appAt(legacy);app.store.observe({id:11});const order=app.store.checkout(11,{buyerRole:'athlete'});app.store.pay(11,order.id);app.blocks.open(11,'lesson-1');app.blocks.watch(11,'lesson-1');const saved=app.blocks.progress(11,'lesson-1').watched_at;app.close();
+    const restored=await pollOnce(3);assert.equal(restored.offsets[0],3);
+    app=appAt(legacy);assert.equal(app.family.access(11).order_id,order.id);assert.equal(app.blocks.progress(11,'lesson-1').watched_at,saved);app.close();
+    process.env.PAYKEEPER_LIVE_TEST_RUN_ID='sbp-2';
+    const fresh=await pollOnce(5);assert.equal(fresh.offsets[0],5);assert.match(fresh.sent[0].text,/как|имя|обращаться/i);
+    assert.equal(JSON.parse(readFileSync(join(dir,legacy,'telegram-offset.json'))).offset,7);
+    app=appAt(named);assert.equal(app.family.access(11),undefined);assert.equal(app.store.one('SELECT count(*) n FROM orders').n,0);app.close();
+    app=appAt(legacy);assert.equal(app.family.access(11).order_id,order.id);assert.equal(app.blocks.progress(11,'lesson-1').watched_at,saved);app.close();
+    delete process.env.PAYKEEPER_LIVE_TEST_RUN_ID;const again=await pollOnce(7);assert.equal(again.offsets[0],7);
+    assert.equal(JSON.parse(readFileSync(join(dir,legacy,'telegram-offset.json'))).offset,9);
+  } finally {globalThis.fetch=previousFetch;for(const key of Object.keys(process.env))delete process.env[key];Object.assign(process.env,old);rmSync(dir,{recursive:true,force:true});}
+});

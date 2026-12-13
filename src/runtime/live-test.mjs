@@ -1,8 +1,10 @@
 export function validateLiveTest(c, env) {
   const id = env.PAYKEEPER_LIVE_TEST_TELEGRAM_ID;
+  const runId = env.PAYKEEPER_LIVE_TEST_RUN_ID;
   let terminal;
   try { terminal = new URL(env.PAYKEEPER_TERMINAL_URL); } catch { throw new Error('Проверьте настройки реального платёжного теста.'); }
   if (c?.environment !== 'staging' || c.courseMode !== 'learning' || c.paymentMode !== 'paykeeper-live-test' ||
+      (runId !== undefined && !/^[A-Za-z0-9_-]{1,64}$/.test(runId)) ||
       env.LEARNING_PAYMENT_MODE !== 'paykeeper-live-test' || env.PAYKEEPER_LIVE_TEST_CONFIRMED !== '1' ||
       env.PAYKEEPER_TERMINAL_MODE !== 'live' || env.PAYKEEPER_FISCAL_PROFILE !== 'service_full_no_vat' ||
       !/^[1-9]\d{0,14}$/.test(id ?? '') || !Number.isSafeInteger(Number(id)) ||
@@ -10,6 +12,6 @@ export function validateLiveTest(c, env) {
       terminal.protocol !== 'https:' || terminal.username || terminal.password || terminal.pathname !== '/' || terminal.search || terminal.hash ||
       ['demo.paykeeper.ru', 'testgw.paykeeper.ru'].includes(terminal.hostname) ||
       ['PAYKEEPER_SANDBOX_CONFIRMED', 'PAYKEEPER_SANDBOX_PSTYPE', 'PAYKEEPER_DEMO_PREVIEW_TELEGRAM_ID', 'PAYKEEPER_DEMO_PREVIEW_METHOD', 'PAYKEEPER_POST_SECRET', 'PAYKEEPER_CALLBACK_LISTEN_HOST'].some(key => env[key])) throw new Error('Проверьте настройки реального платёжного теста.');
-  return { id: Number(id), origin: terminal.origin };
+  return { id: Number(id), origin: terminal.origin, ...(runId !== undefined ? { runId } : {}) };
 }
 

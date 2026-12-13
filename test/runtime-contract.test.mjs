@@ -20,7 +20,8 @@ test('legacy defaults and verified contract', () => {
 });
 test('reject mismatched mode, traversal, tampered bytes, and state outside', () => {
   const f = fixture(); try {
-    f.save(); assert.throws(() => loadContract({ ...f.env, TELEGRAM_COURSE_MODE: 'learning' }));
+    f.save(); assert.throws(() => loadContract({ ...f.env, PAYKEEPER_LIVE_TEST_RUN_ID: 'sbp-2' }));
+    assert.throws(() => loadContract({ ...f.env, TELEGRAM_COURSE_MODE: 'learning' }));
     assert.throws(() => loadContract({ ...f.env, PAYKEEPER_CALLBACK_LISTEN_HOST: '0.0.0.0' }));
     assert.throws(() => loadContract({ ...f.env, PAYKEEPER_CALLBACK_LISTEN_HOST: '8.8.8.8' }));
     assert.throws(() => loadContract({ ...f.env, TELEGRAM_STATE_FILE: '/tmp/outside' }));

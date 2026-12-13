@@ -27,7 +27,7 @@ export function loadContract(env = process.env) {
   if (c.courseMode === 'learning' && c.paymentMode === 'none') fail();
   if (c.paymentMode === 'simulated' && (c.environment !== 'staging' || c.courseMode !== 'learning' || ['PAYKEEPER_TERMINAL_URL', 'PAYKEEPER_API_LOGIN', 'PAYKEEPER_API_PASSWORD', 'PAYKEEPER_POST_SECRET', 'PAYKEEPER_FISCAL_PROFILE', 'PAYKEEPER_DEMO_PREVIEW_TELEGRAM_ID', 'PAYKEEPER_DEMO_PREVIEW_METHOD'].some(key => env[key]))) fail();
   if (c.paymentMode === 'paykeeper-live-test') validateLiveTest(c, env);
-  else if (env.PAYKEEPER_LIVE_TEST_CONFIRMED || env.PAYKEEPER_LIVE_TEST_TELEGRAM_ID) fail();
+  else if (env.PAYKEEPER_LIVE_TEST_CONFIRMED || env.PAYKEEPER_LIVE_TEST_TELEGRAM_ID || env.PAYKEEPER_LIVE_TEST_RUN_ID !== undefined) fail();
   if (env.PAYKEEPER_CALLBACK_LISTEN_HOST && (env.PAYKEEPER_CALLBACK_LISTEN_HOST !== '0.0.0.0' || c.paymentMode !== 'sandbox')) fail();
   if ((env.TELEGRAM_COURSE_MODE || 'off') !== c.courseMode || (env.LEARNING_PAYMENT_MODE || 'none') !== c.paymentMode || env.TELEGRAM_BOT_USERNAME?.replace(/^@/, '').toLowerCase() !== c.bot.username.toLowerCase()) fail();
   if (![undefined, 'cloud', 'local'].includes(c.telegramApi) || (c.telegramApi === 'local' && c.environment !== 'staging') || (env.TELEGRAM_LOCAL_API === '1') !== (c.telegramApi === 'local') || (env.TELEGRAM_LOCAL_API && !['0', '1'].includes(env.TELEGRAM_LOCAL_API)) || env.COURSE_USE_FIXTURES === '1') fail();
