@@ -4,7 +4,7 @@ import { lstat, readFile, mkdir, writeFile, mkdtemp, rm, statfs, access } from '
 import { userInfo } from 'node:os';
 import { dirname, join, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { createHostAdapter } from './host-adapter.mjs';
 import { deployTransaction } from './deploy-transaction.mjs';
@@ -61,6 +61,7 @@ export async function loadRootlessConfig(environment, { uid, home }) {
   await access(c.resticPath, constants.X_OK);
   for (const key of ['directory', 'snapshotDir', 'stagingDirectory']) await protectedPath(c[key], uid, true);
   for (const file of ['tools/ops/rootless-helper.mjs', 'tools/ops/preflight.mjs', 'tools/ops/snapshot.mjs', 'src/runtime/live-test.mjs', ...(projectPolicy ? ['src/runtime/live.mjs'] : [])]) await protectedPath(join(installed, file), uid);
+  if (projectPolicy && (!/^[a-f0-9]{64}$/.test(c.liveValidatorSha256 || '') || createHash('sha256').update(await readFile(join(installed, 'src/runtime/live.mjs'))).digest('hex') !== c.liveValidatorSha256)) throw Error('live validator hash mismatch');
   if ((await readFile(c.emptyEnvFile, 'utf8')).trim()) throw Error('compose env file must be empty');
   for (const key of ['githubTokenFile', 'resticPasswordFile', ...(projectPolicy ? ['approvalFile'] : [])]) if (((await lstat(c[key])).mode & 0o077) !== 0) throw Error('credential permissions invalid');
   return c;

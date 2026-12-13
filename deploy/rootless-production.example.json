@@ -2,6 +2,7 @@
   "uid": 1000,
   "isolationPolicy": "rootless-project",
   "backupPolicy": "encrypted-local",
+  "liveValidatorSha256": "REPLACE_WITH_EXACT_VALIDATOR_SHA256",
   "repository": "OWNER/REPOSITORY",
   "workflowId": 123456,
   "imageRepository": "ghcr.io/owner/repository",
