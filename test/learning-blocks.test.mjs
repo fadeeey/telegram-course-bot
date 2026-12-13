@@ -62,3 +62,51 @@ test('legacy done completes from reliable event and rolls back if enqueue fails'
 });
 
 test('главная завершённого курса упоминает завершение один раз',()=>{const {s,b}=setup();for(let i=1;i<=6;i++){b.open(1,'lesson-'+i);b.watch(1,'lesson-'+i);b.homework(1,'lesson-'+i,'done');if(i<6)s.run('UPDATE block_progress SET opens_at=? WHERE enrollment_id=(SELECT id FROM enrollments WHERE buyer_id=1) AND block_id=?',0,'lesson-'+(i+1));}const home=b.handle({id:1,action:'course'});assert.equal((home.text.match(/Курс завершён\./g)||[]).length,1);s.close();});
+
+test('video revisit opens the saved assignment without recording another watch',()=>{
+  const {s,b,jobs,tick}=setup();
+  const first=b.handle({id:1,action:'video:lesson-1'});
+  assert.ok(buttons(first).some(x=>x.text==='Я посмотрел'&&x.callback_data==='watch:lesson-1'));
+  assert.ok(!buttons(first).some(x=>x.text.includes('блок')));
+  b.handle({id:1,action:'watch:lesson-1'});
+  b.handle({id:1,action:'hw:lesson-1:later'});
+  const before=s.all('SELECT * FROM block_progress');
+  const events=s.one("SELECT count(*) n FROM events WHERE type='architecture_transition'").n;
+  tick(1000);
+  const reopened=b.handle({id:1,action:'video:lesson-1'});
+  assert.ok(buttons(reopened).some(x=>x.text==='К заданию'&&x.callback_data==='homework:lesson-1'));
+  assert.ok(!buttons(reopened).some(x=>x.callback_data==='watch:lesson-1'));
+  assert.match(b.handle({id:1,action:'homework:lesson-1'}).text,/Позже/);
+  assert.deepEqual(s.all('SELECT * FROM block_progress'),before);
+  assert.equal(s.one("SELECT count(*) n FROM events WHERE type='architecture_transition'").n,events);
+  assert.equal(jobs.length,0);assert.throws(()=>b.handle({id:1,action:'video:lesson-2'}));
+  s.close();
+});
+
+test('video and assignment navigation follows available neighbours and protects stale callbacks',()=>{
+  const {s,f,b,tick}=setup();
+  b.handle({id:1,action:'video:lesson-1'});b.handle({id:1,action:'watch:lesson-1'});
+  for(const action of ['video:lesson-1','homework:lesson-1']) assert.ok(!buttons(b.handle({id:1,action})).some(x=>x.callback_data==='video:lesson-2'));
+  b.handle({id:1,action:'hw:lesson-1:done'});tick(168*3600000);
+  for(const action of ['video:lesson-1','homework:lesson-1']) {
+    const nav=buttons(b.handle({id:1,action}));
+    assert.ok(nav.some(x=>x.text==='Следующий блок →'&&x.callback_data==='video:lesson-2'));
+    assert.ok(!nav.some(x=>x.text==='← Предыдущий блок'));
+  }
+  b.handle({id:1,action:'video:lesson-2'});b.handle({id:1,action:'watch:lesson-2'});
+  for(const action of ['video:lesson-2','homework:lesson-2']) {
+    const nav=buttons(b.handle({id:1,action}));
+    assert.ok(nav.some(x=>x.text==='← Предыдущий блок'&&x.callback_data==='video:lesson-1'));
+    assert.ok(!nav.some(x=>x.callback_data==='video:lesson-3'));
+  }
+  assert.throws(()=>b.handle({id:2,action:'video:lesson-2'}));
+  assert.throws(()=>b.handle({id:1,action:'video:lesson-3'}));
+  const inv=f.createInvite(1),r=f.request(2,inv.token);f.verify(1,inv.id,r.code);f.confirm(1,r.id,r.version);
+  for(const action of ['video:lesson-6','homework:lesson-6']) {
+    const nav=buttons(b.handle({id:1,action}));
+    assert.ok(nav.some(x=>x.text==='← Предыдущий блок'&&x.callback_data==='video:lesson-5'));
+    assert.ok(!nav.some(x=>x.text==='Следующий блок →'));
+  }
+  assert.throws(()=>b.handle({id:2,action:'video:lesson-6'}));
+  s.close();
+});
