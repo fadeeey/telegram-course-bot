@@ -11,7 +11,7 @@ const kinds = { training: "Тренировки", homework: "Домашние з
 const softKinds = Object.keys(kinds);
 const uuid = /^[a-f0-9-]{36}$/;
 
-export function createReminders(store, { family, profiles, blocks, outbox, username, enabled = false }) {
+export function createReminders(store, { family, profiles, blocks, outbox, username, enabled = false, marketingEnabled = enabled }) {
   migrate(store, "reminders-1", `
     CREATE TABLE notification_preferences (
       account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
@@ -173,6 +173,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       const access = family.access(id);
       if (["athlete", "shared"].includes(access?.role) && !outbox.blocked(id) && !outbox.suppressed(id)) plansFor(id, access);
     }
+    if (!marketingEnabled) return;
     for (const { id, first_seen: first } of store.all("SELECT id,first_seen FROM accounts WHERE audience='adult' AND marketing=1")) {
       if (family.access(id) || outbox.blocked(id) || outbox.suppressed(id)) continue;
       const start = marketingAnchor(id) ?? first;
@@ -186,7 +187,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
   function preparation(job) {
     const { kind, data, recipient } = job;
     const now = store.now();
-    if (kind === "parent-report") return enabled ? parentNotices.preparation(job) : undefined;
+    if (["parent-report", "parent-progress"].includes(kind)) return enabled ? parentNotices.preparation(job) : undefined;
     if (kind === "block-open") {
       const enrollment = family.activeEnrollment(data.enrollment_id);
       if (!enrollment) return;
@@ -208,6 +209,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
     if (!enabled || outbox.suppressed(recipient)) return;
     const access = family.access(recipient);
     if (kind === "marketing") {
+      if (!marketingEnabled) return;
       const user = store.account(recipient);
       if (!user?.marketing || user.audience !== "adult" || access) return;
       const dueAt = Math.max((marketingAnchor(recipient) ?? user.first_seen) + data.dayOffset * day,
@@ -276,7 +278,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       ["athlete", "shared"].includes(access?.role) && [prefsButton, habitButton],
       access?.role === "parent" && [button("🔔 Уведомления родителю", "parent-notifications")],
       !access && user?.audience === "athlete" && store.purchaseEligibility(id) === "available" && [buy],
-      !access && user?.audience === "adult" && (enabled || user.marketing) && [button(user.marketing ? "Отключить напоминания о курсе" : "Напомнить о курсе", user.marketing ? "marketing:off" : "marketing:ask")],
+      !access && user?.audience === "adult" && (marketingEnabled || user.marketing) && [button(user.marketing ? "Отключить напоминания о курсе" : "Напомнить о курсе", user.marketing ? "marketing:off" : "marketing:ask")],
       ownsParentOrder && [button("Мой заказ", "my-order")],
       access && (access.role === "parent" || access.buyer_id === id) && access.role !== "locked" && [button("👨‍👩‍👧 Семейный доступ", "family")],
       [button("Правила курса", "rules-settings")],

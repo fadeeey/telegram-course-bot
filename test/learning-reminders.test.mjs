@@ -277,7 +277,7 @@ test('parent report responds to athlete completion, respects preferences and che
   const ctx=setup(t),{store,reminders,blocks,sent,send,advance}=ctx;
   connectParent(ctx); reminders.plan(); advance(3*day);
   blocks.homework(2,'lesson-1','done'); reminders.plan();
-  assert.equal(store.one("SELECT count(*) n FROM outbox WHERE kind='parent-report'").n,1);
+  assert.equal(store.one("SELECT count(*) n FROM outbox WHERE kind='parent-progress'").n,1);
   reminders.handle({id:1,action:'parent-pref:type:complete'}); await send();
   assert.equal(sent.filter(x=>x.chat_id===1).length,0);
   advance(4*day); reminders.plan();
@@ -305,7 +305,7 @@ test('parent opening report honours quiet hours and rechecks access', async t =>
   reminders.handle({id:1,action:'parent-pref:quiet',begin});
   reminders.handle({id:1,action:'input',form,input:'18:00–19:00',clear:()=>{}});
   reminders.plan(); await send(); assert.equal(sent.filter(x=>x.chat_id===1).length,0);
-  const job=store.one("SELECT * FROM outbox WHERE kind='parent-report'"); assert.equal(job.status,'pending');
+  const job=store.one("SELECT * FROM outbox WHERE kind='parent-progress'"); assert.equal(job.status,'pending');
   advance(job.due_at-store.now()); await send();
   const parent=sent.filter(x=>x.chat_id===1); assert.equal(parent.length,1); assert.match(parent[0].text,/Открыт новый блок/);
 });
@@ -330,4 +330,46 @@ test('parent weekly cap suppresses a new report', async t => {
     store.run("UPDATE outbox SET status='sent',sent_at=? WHERE key=?",store.now()-day*(i+1),'cap-fixture:'+i);
   }
   reminders.plan(); await send(); assert.equal(sent.filter(x=>x.chat_id===1).length,0);
+});
+
+test('parent progress survives midnight quiet hours and is sent only once', async t => {
+  const ctx=setup(t),{store,reminders,blocks,sent,send,advance}=ctx;
+  connectParent(ctx); reminders.plan(); advance(3*day+4*60*60_000);
+  blocks.homework(2,'lesson-1','done'); reminders.plan(); await send();
+  assert.equal(sent.filter(x=>x.chat_id===1).length,0);
+  const job=store.one("SELECT * FROM outbox WHERE kind='parent-progress'"); assert.equal(job.status,'pending');
+  advance(job.due_at-store.now()); await send();
+  assert.equal(sent.filter(x=>x.chat_id===1).length,1); assert.match(sent.find(x=>x.chat_id===1).text,/завершил блок/);
+  reminders.plan(); await send(); assert.equal(sent.filter(x=>x.chat_id===1).length,1);
+});
+
+test('parent progress waits for weekly quota and combines pending events without replay', async t => {
+  const ctx=setup(t),{store,reminders,blocks,outbox,sent,send,advance}=ctx;
+  connectParent(ctx); reminders.plan(); advance(3*day);
+  for(let i=1;i<=3;i++) {
+    outbox.enqueue({key:'parent-quota:'+i,recipient:1,kind:'checkin',dueAt:store.now()-i*day});
+    store.run("UPDATE outbox SET status='sent',sent_at=? WHERE key=?",store.now()-i*day,'parent-quota:'+i);
+  }
+  blocks.homework(2,'lesson-1','done'); reminders.plan(); await send();
+  assert.equal(sent.filter(x=>x.chat_id===1).length,0);
+  advance(4*day); reminders.plan(); await send();
+  assert.equal(sent.filter(x=>x.chat_id===1).length,1);
+  const text=sent.find(x=>x.chat_id===1).text;
+  assert.match(text,/завершил блок/); assert.match(text,/Открыт новый блок/);
+  reminders.plan(); await send(); assert.equal(sent.filter(x=>x.chat_id===1).length,1);
+});
+
+test('disabling a parent event drops queued and disabled-period events', async t => {
+  const ctx=setup(t),{reminders,blocks,sent,send,advance}=ctx;
+  connectParent(ctx); reminders.plan(); advance(3*day); blocks.homework(2,'lesson-1','done'); reminders.plan();
+  reminders.handle({id:1,action:'parent-pref:type:complete'});
+  reminders.handle({id:1,action:'parent-pref:type:complete'});
+  await send(); assert.equal(sent.filter(x=>x.chat_id===1).length,0);
+});
+
+test('learning planning does not enable marketing when its separate switch is off', t => {
+  const {store,family,profiles,blocks,outbox}=setup(t);
+  store.run("UPDATE accounts SET audience='adult',marketing=1 WHERE id=3");
+  const reminders=createReminders(store,{family,profiles,blocks,outbox,enabled:true,marketingEnabled:false});
+  reminders.plan(); assert.equal(store.one("SELECT count(*) n FROM outbox WHERE kind='marketing'").n,0);
 });
