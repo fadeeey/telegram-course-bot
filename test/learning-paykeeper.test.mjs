@@ -77,9 +77,9 @@ test('checking a paid invoice offers the same course, family and optional schedu
     if (!notifyFirst) await app.payments.refresh(10, order.id);
     const result = await app.handle(10, 'provider-parent:' + order.id);
     const buttons = result.reply_markup.inline_keyboard.flat();
-    assert.ok(buttons.some(b => b.callback_data === 'course' && b.text === 'Начать на этом аккаунте'));
+    assert.ok(buttons.some(b => b.callback_data === 'family-choose:shared'));
     assert.ok(!buttons.some(b => b.callback_data === 'training'));
-    assert.ok(buttons.some(b => b.callback_data === 'family:purchase'));
+    assert.ok(buttons.some(b => b.callback_data === 'family-choose:invite'));
     assert.equal(app.store.one('SELECT count(*) n FROM payments').n, 1);
     app.close();
   }

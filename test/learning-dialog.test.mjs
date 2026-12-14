@@ -19,7 +19,7 @@ test("учёт входов, ввод промокода и оплата чер�
   const pickParent = invoice.reply_markup.inline_keyboard.flat().find(({ callback_data }) => callback_data.endsWith(":parent"));
   const pay = flow(55, pickParent.callback_data).reply_markup.inline_keyboard[0][0].callback_data;
   assert.match(flow(56, pay).text, /не найден/);
-  assert.match(flow(55, pay, undefined, { updateId: 2 }).text, /Что дальше\?/);
+  assert.match(flow(55, pay, undefined, { updateId: 2 }).text, /Выберите, как проходить курс/);
   assert.match(flow(55, pay, undefined, { updateId: 2 }).text, /уже обработано/);
   assert.equal(store.one("SELECT count(*) n FROM enrollments").n, 1);
   assert.equal(store.one("SELECT campaign FROM orders").campaign, "group-26");

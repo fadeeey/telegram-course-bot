@@ -8,12 +8,25 @@ export function createOwner(store, { ownerIds = new Set(), grants, audience } = 
   const validId = text => /^\d{1,15}$/.test(text ?? '') && Number.isSafeInteger(Number(text)) && Number(text)>0;
   const audit = (id,operation,target) => store.run('INSERT INTO learning_owner_audit VALUES(?,?,?,?,?)',randomUUID(),id,operation,String(target),store.now());
   const home = () => screen('🔒 Панель владельца',[button('➕ Выдать доступ','owner:grant'),button('➖ Отозвать доступ','owner:revoke')],[button('🎟 Промокоды','owner:promos'),button('📊 Статистика','owner:stats')],[button('🔔 Примеры уведомлений','owner:previews')]);
-  const previewSamples = () => [
-    {kind:'grant-open',text:'🎉 Доступ к курсу открыт.'}, {kind:'payment',text:'Доступ к курсу открыт'},
-    {kind:'payment-invoice',text:'Счёт готов. После оплаты бот откроет курс.'}, {kind:'payment-receipt',text:'Чек об оплате готов.'},
-    {kind:'reply',text:'Поддержка ответила'}, {kind:'training-setup',text:'Можно настроить расписание тренировок.'},
-    {kind:'marketing',text:'Можно вернуться к курсу, когда будет удобно.'}, ...previewNotifications(),
-  ];
+  const previewSamples = () => {
+    const buttons = {
+      'grant-open':['Открыть курс'], payment:['Открыть курс','📅 Настроить тренировки'],
+      'payment-invoice':['Перейти к оплате','Статус счёта'], 'payment-receipt':['Открыть чек'],
+      reply:['Открыть обращение'], 'training-setup':['Настроить тренировки'], marketing:['Открыть настройки'],
+      training:['На главную'], 'training-after':['На главную'], homework:['На главную'], checkin:['На главную'],
+      habit:['Открыть привычки'], 'block-open':['Открыть блок'], 'parent-progress':['Открыть прогресс'], 'parent-report':['Открыть прогресс'],
+    };
+    return [
+      {kind:'grant-open',text:'🎉 Доступ к курсу открыт.'}, {kind:'payment',text:'Доступ к курсу открыт'},
+      {kind:'payment-invoice',text:'Счёт готов. После оплаты бот откроет курс.'}, {kind:'payment-receipt',text:'Чек об оплате готов.'},
+      {kind:'reply',text:'Поддержка ответила'}, {kind:'training-setup',text:'Если хотите, добавьте расписание тренировок в настройках курса.'},
+      {kind:'marketing',text:'Если хотите вернуться к курсу, бесплатный урок и программа ждут в боте. Вопросы можно задать в разделе помощи.'},
+      {kind:'training-after',text:'Как прошла тренировка? Если успел попробовать практику, можешь отметить это в задании.'},
+      {kind:'parent-progress',text:'Открыт новый блок.\nСпортсмен завершил блок.'},
+      {kind:'parent-report',text:'Еженедельный отчёт: завершено блоков 2 из 6.\nСпортсмен не проявлял активности 7 дней.'},
+      ...previewNotifications(),
+    ].map(sample=>({...sample,buttons:buttons[sample.kind] ?? ['Открыть прогресс']}));
+  };
   function handle({id,action,input,form,begin,clear,context={}}) {
     const relevant=action==='admin'||action.startsWith('owner:')||(action==='input'&&form?.kind?.startsWith('owner-'));
     if(!relevant)return;
@@ -21,7 +34,7 @@ export function createOwner(store, { ownerIds = new Set(), grants, audience } = 
     if(action==='admin'||action==='owner:home'){clear();return home();}
     if(action==='owner:noop')return screen('Это пример кнопки. Действия не выполняются.',[button('🔔 К примерам','owner:previews')],[back]);
     if(action==='owner:previews')return screen('🔔 Примеры уведомлений\nТексты показаны только вам. Кнопки в примерах не выполняют действий.',...previewSamples().map(({kind})=>[button(kind,'owner:preview:'+kind)]),[back]);
-    if(action.startsWith('owner:preview:')){const sample=previewSamples().find(x=>x.kind===action.slice(14));requireThat(sample,'Пример не найден.');return screen('🔎 Пример: '+sample.kind+'\n\n'+sample.text,[button('Открыть (пример)','owner:noop')],[button('⬅️ К примерам','owner:previews')],[back]);}
+    if(action.startsWith('owner:preview:')){const sample=previewSamples().find(x=>x.kind===action.slice(14));requireThat(sample,'Пример не найден.');return screen('🔎 Пример: '+sample.kind+'\n\n'+sample.text,sample.buttons.map(label=>button(label+' (пример)','owner:noop')),[button('⬅️ К примерам','owner:previews')],[back]);}
     if(action==='owner:stats'){
       const report=audience.summary(), totals=store.one("SELECT count(*) n,COALESCE(sum(amount),0) revenue FROM orders WHERE status='paid'");
       const lines=report.byCampaign.slice(0,20).map(x=>`${x.category} · ${x.campaign ?? 'без кампании'}: оплачено ${x.paid??0}, ${money(x.revenue??0)}`);
