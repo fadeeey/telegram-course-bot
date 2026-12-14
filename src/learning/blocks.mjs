@@ -117,8 +117,10 @@ export function createBlocks(store, { access, media = new Map(), profile = () =>
       rows.push([button(a.role==='parent'||state.status==='completed'||state.status==='pause'?'Блоки курса':'Продолжить',a.role==='parent'||state.status==='completed'||state.status==='pause'?'blocks':`block:${state.current}`,'primary')]);
       const current=state.steps.find(s=>s.id===state.current);
       const remaining=state.status==='pause'&&state.opens_at!=null?'\nСледующий блок откроется '+showDate(state.opens_at,profile(a.id)?.zone??store.config.zone)+'. Осталось '+showRemaining(state.opens_at-now())+'.':current?.watched_at!=null && a.role!=='parent'?'\nПосле выполнения задания следующий блок откроется не раньше '+showDate(current.watched_at+store.curriculum(a.id).pauseMs,profile(a.id)?.zone??store.config.zone)+'.':'';
+      const statuses={done:'выполнено',later:'позже',partial:'частично',difficulty:'есть сложность'};
+      const assignmentSummary=a.role==='parent'?'\n\nЗадания:\n'+state.steps.map((step,i)=>`${i+1}. ${step.title}: ${statuses[step.homework_status]??'не отмечено'}`).join('\n'):'';
       const parentSummary=(current?`\nТекущий блок: ${state.steps.indexOf(current)+1}. ${current.title}.`:'\nКурс завершён. Все материалы остаются доступны.');
-      return screen(`Главная\n\nЗавершено блоков: ${state.completed} из ${lessons.length}.`+parentSummary+remaining+(a.role==='parent'?'\nУ спортсмена общий профиль и прогресс.':''),...rows,...(rows.some(row=>row.some(b=>b.callback_data==='blocks'))?[]:[[button('Блоки курса','blocks')]]),[button('Настройки','settings'),help]);
+      return screen(`Главная\n\nЗавершено блоков: ${state.completed} из ${lessons.length}.`+parentSummary+remaining+assignmentSummary+(a.role==='parent'?'\nУ спортсмена общий профиль и прогресс.':''),...rows,...(rows.some(row=>row.some(b=>b.callback_data==='blocks'))?[]:[[button('Блоки курса','blocks')]]),[button('Настройки','settings'),help]);
     }
     if(action==='blocks'){const memberView=member(id);return screen('Блоки курса',...overview(id).steps.map(s=>[button(`${s.state==='locked'&&memberView.role!=='parent'?'🔒 ':s.state==='completed'?'✓ ':''}${s.title}`,`block:${s.id}`)]),[button('← Назад','course')],[help]);}
     const [op,bid,status]=action.split(':');if(!['block','video','watch','homework','hw','finish','notes'].includes(op))return;

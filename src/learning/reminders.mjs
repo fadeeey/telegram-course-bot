@@ -36,7 +36,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
   };
   function preferences(id) {
     return store.one("SELECT * FROM notification_preferences WHERE account_id=?", id) ??
-      { account_id: id, enabled: 0, muted_until: null, quiet_start: config.quietStart, quiet_end: config.quietEnd, disabled: "[]" };
+      { account_id: id, enabled: 1, muted_until: null, quiet_start: config.quietStart, quiet_end: config.quietEnd, disabled: "[]" };
   }
   function setPreferences(id, changes) {
     editable(id);
@@ -148,7 +148,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
   }
   function plan() {
     if (!enabled) return;
-    for (const { account_id: id } of store.all("SELECT account_id FROM notification_preferences WHERE enabled=1 AND COALESCE(muted_until,0)<=?", store.now())) {
+    for (const { account_id: id } of store.all("SELECT a.id AS account_id FROM accounts a LEFT JOIN notification_preferences p ON p.account_id=a.id WHERE COALESCE(p.enabled,1)=1 AND COALESCE(p.muted_until,0)<=?", store.now())) {
       const access = family.access(id);
       if (["athlete", "shared"].includes(access?.role) && !outbox.blocked(id) && !outbox.suppressed(id)) plansFor(id, access);
     }
@@ -166,7 +166,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
     const { kind, data, recipient } = job;
     const now = store.now();
     if (kind === "block-open") {
-      const enrollment = store.one("SELECT e.* FROM enrollments e JOIN orders o ON o.id=e.order_id WHERE e.id=? AND o.status='paid'", data.enrollment_id);
+      const enrollment = family.activeEnrollment(data.enrollment_id);
       if (!enrollment) return;
       const target = enrollment.athlete_id ?? enrollment.buyer_id;
       if (outbox.suppressed(target)) return;
@@ -316,4 +316,20 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
 
   }
   return { handle, plan, preparation, preferences, putHabit, mark, setPreferences, quietUntil };
+}
+
+// Static examples contain no account data and do not enqueue messages.
+export function previewNotifications() {
+  return [
+    { kind: 'training', text: 'На ближайшей тренировке можно попробовать практику из текущего блока.' },
+    { kind: 'homework', text: 'Как продвигается задание? Можно открыть его и выбрать посильный следующий шаг.' },
+    { kind: 'checkin', text: 'Как прошли последние тренировки? Можно вернуться к курсу.' },
+    { kind: 'habit', text: 'Можно уделить время практике из курса.' },
+    { kind: 'block-open', text: 'Новый блок открыт.' },
+    { kind: 'parent-block-open', text: 'Для спортсмена открыт новый блок.' },
+    { kind: 'parent-block-complete', text: 'Спортсмен завершил блок.' },
+    { kind: 'parent-inactive', text: 'Спортсмен не проявлял активности семь дней.' },
+    { kind: 'parent-weekly', text: 'Еженедельный отчёт о прохождении курса.' },
+    { kind: 'parent-course-complete', text: 'Спортсмен завершил курс.' },
+  ];
 }

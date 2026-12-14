@@ -118,9 +118,9 @@ test('legacy sent or uncertain homework suppresses duplicates while pending lega
   }
 });
 
-test('unfinished homework obeys opt-in, completion, quiet hours and daily cap', async t => {
+test('unfinished homework respects explicit opt-out, completion, quiet hours and daily cap', async t => {
   const {store,reminders,blocks,sent,send,advance}=setup(t);
-  advance(3*day);reminders.plan();assert.equal(store.one("SELECT count(*) n FROM outbox WHERE kind='homework'").n,0);
+  reminders.setPreferences(1,{enabled:0});advance(3*day);reminders.plan();assert.equal(store.one("SELECT count(*) n FROM outbox WHERE kind='homework'").n,0);
   reminders.setPreferences(1,{enabled:1,quiet_start:17*60,quiet_end:9*60});reminders.plan();
   advance(day-5*60_000);await send();assert.equal(sent.length,0);
   let job=store.one("SELECT * FROM outbox WHERE kind='homework'");assert.equal(job.status,'pending');
@@ -209,3 +209,10 @@ test('after-training follow-up defers through quiet hours and honours weekly cap
   advance(deferred.due_at-store.now());await send();assert.equal(sent.length,0);assert.equal(store.one('SELECT status FROM outbox WHERE key=?',job.key).status,'cancelled');
   assert.equal(JSON.parse(job.data).enrollment_id,member.id);
 });
+
+ test('learning reminders default on without a preferences row', t => {
+  const {store, reminders, advance}=setup(t);
+  assert.equal(reminders.preferences(1).enabled,1);
+  advance(3*day); reminders.plan();
+  assert.equal(store.one("SELECT count(*) n FROM outbox WHERE kind='homework'").n,1);
+ });
