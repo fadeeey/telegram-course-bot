@@ -119,7 +119,7 @@ test('one seven-day setup reminder is sent by default without enabling soft remi
     now++;await send();assert.equal(sent.length,1);assert.match(sent[0].text,/расписание тренировок/);
     assert.ok(sent[0].reply_markup.inline_keyboard.flat().some(b=>b.url.endsWith('?start=go_training')));
     await send();app.reminders.plan();await send();assert.equal(sent.length,1);
-    assert.equal(app.reminders.preferences(1).enabled,0);assert.equal(app.store.one("SELECT count(*) n FROM outbox WHERE kind='training-setup' AND data LIKE ?",'%'+member.id+'%').n,1);
+    assert.equal(app.reminders.preferences(1).enabled,1);assert.equal(app.store.one("SELECT count(*) n FROM outbox WHERE kind='training-setup' AND data LIKE ?",'%'+member.id+'%').n,1);
   } finally {app.close();}
 });
 

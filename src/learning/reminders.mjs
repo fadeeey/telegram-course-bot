@@ -1,16 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
+import { createParentNotifications } from "./parent-notifications.mjs";
 import { addDays, day, instant, local, minute, parseTime, showTime } from "./time.mjs";
 import { buy, button, course, help, menu, migrate, requireThat, screen } from "./ui.mjs";
 
-const prefsButton = button("Уведомления", "preferences");
-const habitButton = button("Мои привычки", "habits");
-const profileButton = button("Профиль", "profile");
-const trainingButton = button("Расписание тренировок", "training");
+const prefsButton = button("🔔 Уведомления", "preferences");
+const habitButton = button("🌱 Мои привычки", "habits");
+const profileButton = button("👤 Профиль", "profile");
+const trainingButton = button("📅 Тренировки", "training");
 const kinds = { training: "Тренировки", homework: "Домашние задания", habit: "Привычки", checkin: "Короткие вопросы" };
-const softKinds = Object.keys(kinds).filter((kind) => kind !== "habit");
+const softKinds = Object.keys(kinds);
 const uuid = /^[a-f0-9-]{36}$/;
 
-export function createReminders(store, { family, profiles, blocks, outbox, username, enabled = false }) {
+export function createReminders(store, { family, profiles, blocks, outbox, username, enabled = false, marketingEnabled = enabled }) {
   migrate(store, "reminders-1", `
     CREATE TABLE notification_preferences (
       account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
@@ -27,8 +28,11 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       state TEXT NOT NULL, checked_at INTEGER NOT NULL, PRIMARY KEY(habit_id,occurrence)
     ) STRICT;
   `);
+  migrate(store, "habits-explicit-restart-1", `UPDATE habits SET state='legacy' WHERE state='active';`);
+  migrate(store, "habits-preserve-active-1", `UPDATE habits SET state='active' WHERE state='legacy';`);
   const { config } = store;
   const catalogFor = (enrollment) => Object.fromEntries(store.curriculum(enrollment).lessons.map((lesson) => [lesson.id, lesson]));
+  const currentHabits = Object.fromEntries(config.lessons.filter(lesson => lesson.habit).map(lesson => [lesson.id, lesson]));
   const editable = (id) => {
     const access = family.access(id);
     requireThat(["athlete", "shared"].includes(access?.role), "Эти настройки доступны на аккаунте участника.");
@@ -36,7 +40,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
   };
   function preferences(id) {
     return store.one("SELECT * FROM notification_preferences WHERE account_id=?", id) ??
-      { account_id: id, enabled: 0, muted_until: null, quiet_start: config.quietStart, quiet_end: config.quietEnd, disabled: "[]" };
+      { account_id: id, enabled: 1, muted_until: null, quiet_start: config.quietStart, quiet_end: config.quietEnd, disabled: "[]" };
   }
   function setPreferences(id, changes) {
     editable(id);
@@ -54,7 +58,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
     const access = editable(id);
     const block = blocks.progress(id, blockId);
     const catalog = catalogFor(access.id);
-    requireThat(catalog[blockId]?.habit && block.watched_at != null, "Привычка доступна после просмотра блока.");
+    requireThat(catalog[blockId]?.habit && currentHabits[blockId]?.habit && block.watched_at != null, "Привычка доступна после просмотра блока.");
     requireThat(["daily", "training"].includes(cadence), "Выберите режим практики.");
     store.run(`INSERT INTO habits VALUES (?,?,?,?,?,?)
       ON CONFLICT(enrollment_id,block_id) DO UPDATE SET cadence=excluded.cadence,state='active'`,
@@ -101,6 +105,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
     if (start > end && here.clock < end) return instant(here.date, end, zone);
     return now;
   }
+  const parentNotices = createParentNotifications(store, {family, profiles, outbox, quietUntil, username});
   function homeworkHandled(enrollment, block, except = "") {
     return Boolean(store.one(`SELECT 1 FROM outbox WHERE kind='homework' AND status IN ('sent','uncertain','leased')
       AND key<>? AND json_extract(data,'$.enrollment_id')=? AND json_extract(data,'$.block')=? LIMIT 1`, except, enrollment, block));
@@ -139,6 +144,21 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       outbox.enqueue({ key: `homework-once:${access.id}:${current.id}`, recipient: id, kind: "homework", dueAt: at,
         data: { enrollment_id: access.id, block: current.id, cadence: "homework-v2", scheduled_date: local(at, zone).date } });
     }
+    for (const habit of habits(access.id)) {
+      if (habit.state !== "active" || !catalog[habit.block_id]?.habit || !currentHabits[habit.block_id]) continue;
+      if (habit.cadence === "daily") {
+        if (habit.created_at > due) continue;
+        soft("habit", "v3:" + habit.id + ":" + here.date, due, expires,
+          { habit: habit.id, occurrence: here.date, frequency: habit.cadence, cadence: "habit-v3" });
+      } else if (habit.cadence === "training") {
+        for (const slot of trainingSlots) {
+          if (local(slot.start, zone).date !== here.date || habit.created_at > slot.start) continue;
+          soft("habit", "v3:" + habit.id + ":" + slot.key, slot.start - config.trainingBeforeMinutes * minute,
+            Math.max(slot.end ?? slot.start, slot.start) + 3 * 60 * minute,
+            { habit: habit.id, occurrence: slot.key, frequency: habit.cadence, cadence: "habit-v3" });
+        }
+      }
+    }
     if (state.status === "pause" && Math.floor(Date.parse(here.date) / day) % 3 === 0) {
       soft("checkin", here.date, due, expires, {});
     }
@@ -148,10 +168,12 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
   }
   function plan() {
     if (!enabled) return;
-    for (const { account_id: id } of store.all("SELECT account_id FROM notification_preferences WHERE enabled=1 AND COALESCE(muted_until,0)<=?", store.now())) {
+    parentNotices.plan();
+    for (const { account_id: id } of store.all("SELECT a.id AS account_id FROM accounts a LEFT JOIN notification_preferences p ON p.account_id=a.id WHERE COALESCE(p.enabled,1)=1 AND COALESCE(p.muted_until,0)<=?", store.now())) {
       const access = family.access(id);
       if (["athlete", "shared"].includes(access?.role) && !outbox.blocked(id) && !outbox.suppressed(id)) plansFor(id, access);
     }
+    if (!marketingEnabled) return;
     for (const { id, first_seen: first } of store.all("SELECT id,first_seen FROM accounts WHERE audience='adult' AND marketing=1")) {
       if (family.access(id) || outbox.blocked(id) || outbox.suppressed(id)) continue;
       const start = marketingAnchor(id) ?? first;
@@ -165,8 +187,9 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
   function preparation(job) {
     const { kind, data, recipient } = job;
     const now = store.now();
+    if (["parent-report", "parent-progress"].includes(kind)) return enabled ? parentNotices.preparation(job) : undefined;
     if (kind === "block-open") {
-      const enrollment = store.one("SELECT e.* FROM enrollments e JOIN orders o ON o.id=e.order_id WHERE e.id=? AND o.status='paid'", data.enrollment_id);
+      const enrollment = family.activeEnrollment(data.enrollment_id);
       if (!enrollment) return;
       const target = enrollment.athlete_id ?? enrollment.buyer_id;
       if (outbox.suppressed(target)) return;
@@ -183,9 +206,10 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       const info = profiles.profile(access.id);
       return { dueAt: quietUntil(now, info.zone, explicit ?? preferences(recipient)), text: "Если хотите, добавьте расписание тренировок в настройках курса.", reply_markup: link("Настроить тренировки", "training") };
     }
-    if (kind === "habit" || !enabled || outbox.suppressed(recipient)) return;
+    if (!enabled || outbox.suppressed(recipient)) return;
     const access = family.access(recipient);
     if (kind === "marketing") {
+      if (!marketingEnabled) return;
       const user = store.account(recipient);
       if (!user?.marketing || user.audience !== "adult" || access) return;
       const dueAt = Math.max((marketingAnchor(recipient) ?? user.first_seen) + data.dayOffset * day,
@@ -198,6 +222,13 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
     const p = preferences(recipient);
     const info = profiles.profile(access.id);
     if (!p.enabled || (kind !== "homework" && info.version !== data.profile_version) || JSON.parse(p.disabled).includes(kind)) return;
+    let habit;
+    if (kind === "habit") {
+      habit = habits(access.id).find(row => row.id === data.habit && row.state === "active");
+      if (data.cadence !== "habit-v3" || !habit || data.frequency !== habit.cadence || !catalogFor(access.id)[habit.block_id]?.habit || !currentHabits[habit.block_id] ||
+          store.one("SELECT 1 FROM habit_checks WHERE habit_id=? AND occurrence=?", habit.id, data.occurrence)) return;
+      if (local(now, info.zone).date !== data.occurrence.slice(0, 10)) return;
+    }
     if (kind === "homework" && (data.cadence !== "homework-v2" || homeworkHandled(access.id, data.block, job.key))) return;
     if (kind === "training" && data.cadence !== "training-v2") return;
     if (p.muted_until > now) return;
@@ -209,6 +240,11 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
     const state = blocks.overview(recipient);
     if (data.block && (state.current !== data.block || state.status !== "active" || state.steps.find((step) => step.id === data.block).homework_status === "done")) return;
     if (kind === "checkin" && state.status !== "pause") return;
+    if (kind === "habit") {
+      const tomorrow = instant(addDays(here.date, 1), 0, info.zone);
+      if (store.one(`SELECT 1 FROM outbox WHERE recipient=? AND kind IN ('training','homework')
+            AND status IN ('pending','leased','sent','uncertain') AND due_at>=? AND due_at<? LIMIT 1`, recipient, last, tomorrow)) return;
+    }
     if (kind === "homework") {
       const step = state.steps.find(item => item.id === data.block);
       if (step?.watched_at == null || now < step.watched_at + 3 * day) return;
@@ -227,22 +263,24 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
     const name = info.preferred || info.name;
     const text = kind === "training"
       ? data.phase === "before" ? "На ближайшей тренировке можно попробовать практику из текущего блока. Она доступна на главной." : "Как прошла тренировка? Если успел попробовать практику, можешь отметить это в задании."
+      : kind === "habit" ? "Практика: " + currentHabits[habit.block_id].habit + ". Можно отметить её в разделе привычек."
       : kind === "homework" ? "Как продвигается задание? Можно открыть его и выбрать посильный следующий шаг."
         : "Как прошли последние тренировки? Можно вернуться к курсу или рассказать нам, если возникли сложности.";
-    const target = "course";
+    const target = kind === "habit" ? "habits" : "course";
     return { dueAt: quietUntil(now, info.zone, p), text: (name ? name + ", " + text[0].toLowerCase() + text.slice(1) : text),
-      reply_markup: link("На главную", target) };
+      reply_markup: link(kind === "habit" ? "Открыть привычки" : "На главную", target) };
   }
   function settings(id) {
     const access = family.access(id);
     const user = store.account(id);
     const ownsParentOrder = store.one("SELECT id FROM orders WHERE buyer_id=? AND buyer_role='parent' LIMIT 1", id);
     return screen("Настройки", [button("Как обращаться к вам", "account-name")], ["athlete", "shared"].includes(access?.role) && [profileButton, trainingButton],
-      ["athlete", "shared"].includes(access?.role) && [prefsButton],
+      ["athlete", "shared"].includes(access?.role) && [prefsButton, habitButton],
+      access?.role === "parent" && [button("🔔 Уведомления родителю", "parent-notifications")],
       !access && user?.audience === "athlete" && store.purchaseEligibility(id) === "available" && [buy],
-      !access && user?.audience === "adult" && (enabled || user.marketing) && [button(user.marketing ? "Отключить напоминания о курсе" : "Напомнить о курсе", user.marketing ? "marketing:off" : "marketing:ask")],
+      !access && user?.audience === "adult" && (marketingEnabled || user.marketing) && [button(user.marketing ? "Отключить напоминания о курсе" : "Напомнить о курсе", user.marketing ? "marketing:off" : "marketing:ask")],
       ownsParentOrder && [button("Мой заказ", "my-order")],
-      access && (access.role === "parent" || access.buyer_id === id) && access.role !== "locked" && [button("Семейный доступ", "family")],
+      access && (access.role === "parent" || access.buyer_id === id) && access.role !== "locked" && [button("👨‍👩‍👧 Семейный доступ", "family")],
       [button("Правила курса", "rules-settings")],
       [button("Подтверждения", "receipts"), button("Мои данные", "privacy")], [menu]);
   }
@@ -259,12 +297,12 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
   }
   function habitList(id) {
     const access = editable(id);
-    const list = habits(access.id);
+    const list = habits(access.id).filter(h => catalogFor(access.id)[h.block_id]?.habit && currentHabits[h.block_id]);
     const state = blocks.overview(id);
     const catalog = catalogFor(access.id);
-    const options = state.steps.filter((step) => step.watched_at != null && catalog[step.id].habit && !list.some((h) => h.block_id === step.id));
+    const options = state.steps.filter((step) => step.watched_at != null && catalog[step.id]?.habit && currentHabits[step.id] && !list.some((h) => h.block_id === step.id));
     return screen("Мои привычки\nЗдесь можно сохранить практику из урока и отмечать, когда получилось её попробовать.",
-      ...list.map((h) => [button(catalog[h.block_id].habit + (h.state === "active" ? "" : " · на паузе"), "habit:item:" + h.id)]),
+      ...list.map((h) => [button(currentHabits[h.block_id].habit + (h.state === "active" ? "" : " · на паузе"), "habit:item:" + h.id)]),
       ...options.map(({ id, title }) => [button("Добавить из «" + title + "»", "habit:add:" + id)]), [course, help]);
   }
   function habitCard(id, habit) {
@@ -272,7 +310,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
     const history = store.all("SELECT state,checked_at FROM habit_checks WHERE habit_id=? ORDER BY checked_at DESC LIMIT 7", habit.id);
     const recent = store.one("SELECT count(*) n FROM habit_checks WHERE habit_id=? AND state='done' AND checked_at>=?", habit.id, store.now() - 14 * day).n;
     const zone = profiles.profile(editable(id).id).zone;
-    return screen(catalog[habit.block_id].habit + "\n" + (habit.cadence === "daily" ? "Ежедневно" : "На тренировках") +
+    return screen(currentHabits[habit.block_id].habit + "\n" + (habit.cadence === "daily" ? "Ежедневно" : "На тренировках") +
       "\nПопыток за последние 14 дней: " + recent + (history.length ? "\n\nПоследние отметки\n" +
         history.map((row) => local(row.checked_at, zone).date + " · " + (row.state === "done" ? "Попробовал" : "Пропустил")).join("\n") : ""),
     habit.state === "active" && [button("Попробовал", "habit:done:" + habit.id, "success"), button("Пропустить", "habit:skip:" + habit.id)],
@@ -281,6 +319,8 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
     habit.state !== "ended" && [button("Завершить отслеживание", "habit:end:" + habit.id, "danger")], [habitButton, course]);
   }
   function handle({ id, action, input, form, begin, clear }) {
+    const parentView = parentNotices.handle({id, action, input, form, begin, clear});
+    if (parentView) return parentView;
     if (action === "telegram:block" || action === "telegram:unblock") {
       outbox.updateBlocked(id, action === "telegram:block");
       if (action === "telegram:block") store.run("UPDATE accounts SET marketing=0 WHERE id=?", id);
@@ -312,8 +352,40 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       }
       return prefs(id);
     }
-    if (action === "habits" || action.startsWith("habit:")) return blocks.handle({ id, action: "course", clear });
+    if (action === "habits") return habitList(id);
+    if (action.startsWith("habit:")) {
+      const access = editable(id);
+      if (operation === "add") {
+        const block = blocks.progress(id, key), lesson = catalogFor(access.id)[key];
+        requireThat(lesson?.habit && currentHabits[key] && block.watched_at != null, "Привычка доступна после просмотра блока.");
+        return screen(currentHabits[key].habit + "\nКак часто напоминать?", [button("Ежедневно", `habit:set:${key}:daily`), button("На тренировках", `habit:set:${key}:training`)], [habitButton]);
+      }
+      if (operation === "set") return habitCard(id, putHabit(id, key, value));
+      const habit = habits(access.id).find(row => row.id === key);
+      requireThat(habit && catalogFor(access.id)[habit.block_id]?.habit && currentHabits[habit.block_id], "Привычка недоступна.");
+      if (operation === "done" || operation === "skip") mark(id, key, operation);
+      else if (operation === "pause") store.run("UPDATE habits SET state=? WHERE id=?", habit.state === "active" ? "paused" : "active", key);
+      else if (operation === "end") store.run("UPDATE habits SET state='ended' WHERE id=?", key);
+      else requireThat(operation === "item", "Неизвестное действие.");
+      return habitCard(id, habits(access.id).find(row => row.id === key));
+    }
 
   }
   return { handle, plan, preparation, preferences, putHabit, mark, setPreferences, quietUntil };
+}
+
+// Static examples contain no account data and do not enqueue messages.
+export function previewNotifications() {
+  return [
+    { kind: 'training', text: 'На ближайшей тренировке можно попробовать практику из текущего блока.' },
+    { kind: 'homework', text: 'Как продвигается задание? Можно открыть его и выбрать посильный следующий шаг.' },
+    { kind: 'checkin', text: 'Как прошли последние тренировки? Можно вернуться к курсу.' },
+    { kind: 'habit', text: 'Можно уделить время практике из курса.' },
+    { kind: 'block-open', text: 'Новый блок открыт.' },
+    { kind: 'parent-block-open', text: 'Для спортсмена открыт новый блок.' },
+    { kind: 'parent-block-complete', text: 'Спортсмен завершил блок.' },
+    { kind: 'parent-inactive', text: 'Спортсмен не проявлял активности семь дней.' },
+    { kind: 'parent-weekly', text: 'Еженедельный отчёт о прохождении курса.' },
+    { kind: 'parent-course-complete', text: 'Спортсмен завершил курс.' },
+  ];
 }

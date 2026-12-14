@@ -49,7 +49,7 @@ test('self purchase opens first curriculum card without sending a clip', t=>{
   assert.equal(pay.text,'Подтвердить оплату');
   const confirmation=app.handle(id,pay.callback_data);const member=app.family.access(id);
   const first=app.store.curriculum(member.id).lessons[0];
-  const start=buttons(confirmation).find(b=>b.text==='Начать курс');
+  const start=buttons(confirmation).find(b=>b.callback_data==='block:'+first.id);
   assert.equal(start.callback_data,'block:'+first.id);
   const card=app.handle(id,start.callback_data);
   assert.match(card.text,new RegExp(first.title));assert.equal(card.clip,undefined);
@@ -84,12 +84,14 @@ test('результат демо и счёт не дублируют навиг
   assert.equal(app.store.pendingOrder(id).id,order.id);assert.equal(app.store.one('SELECT count(*) n FROM payments').n,0);
 });
 
-test('из семейного доступа после покупки назад возвращается показ покупки без повторной оплаты',t=>{
+test('после покупки родитель выбирает способ участия без повторной оплаты',t=>{
   const app=createLearningApplication(':memory:',{secret:'test'});t.after(()=>app.close());const flow=app.handle,flat=s=>s.reply_markup.inline_keyboard.flat(),id=82;
-  flow(id,'start');const order=app.store.checkout(id,{buyerRole:'parent'});const paid=flow(id,'pay-parent:'+order.id);const family=flow(id,flat(paid).find(b=>b.text==='Пригласить спортсмена').callback_data);
-  assert.equal(flat(family).filter(b=>b.text==='На главную').length,1);assert.ok(!flat(family).some(b=>b.text==='К курсу'));
-  const back=flat(family).find(b=>b.text==='Назад');assert.equal(back.callback_data,'purchase-complete');assert.match(flow(id,back.callback_data).text,/Что дальше\?/);
-  const link=flow(id,flat(family).find(b=>b.text==='Пригласить спортсмена').callback_data);assert.equal(flat(link).find(b=>b.text==='Назад').callback_data,'family:purchase');assert.equal(flat(flow(id,'family:purchase')).find(b=>b.text==='Назад').callback_data,'purchase-complete');
-  assert.equal(app.store.one('SELECT count(*) n FROM payments').n,1);assert.equal(flat(flow(id,'family')).find(b=>b.text==='Назад').callback_data,'settings');
-  assert.doesNotMatch(flow(83,'purchase-complete').text,/Что дальше\?/);
+  flow(id,'start');const order=app.store.checkout(id,{buyerRole:'parent'});const paid=flow(id,'pay-parent:'+order.id);
+  assert.ok(flat(paid).some(b=>b.callback_data==='family-choose:shared'));
+  assert.ok(flat(paid).some(b=>b.callback_data==='family-choose:invite'));
+  const invite=flow(id,'family-choose:invite');assert.match(invite.text,/сохранённого общего прогресса/);
+  assert.ok(flat(invite).some(b=>b.callback_data==='course'));
+  assert.match(flow(id,'purchase-complete').text,/Выберите/);
+  assert.equal(app.store.one('SELECT count(*) n FROM payments').n,1);
+  assert.doesNotMatch(flow(83,'purchase-complete').text,/Выберите, как проходить курс/);
 });

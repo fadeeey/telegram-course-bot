@@ -103,7 +103,7 @@ export function createSupport(store,{family,outbox,adminIds=new Set(),draftProvi
     ...(staff && delivery === "uncertain" && authorized(id, "orders") ? [[button("Сверить доставку", "support-reconcile:" + message.id)]] : []),
     ...(staff ? [[button("Ответить", "support-reply:" + tid)], [button("Взять в работу", "support-assign:" + tid),
       button("Закрыть", "support-close:" + tid)]] : [[button("Продолжить диалог", token ? "support-cmore:" + token + ":" + tid : "support-more:" + tid)]]),
-    [button("Назад", token ? "support-list:" + token + ":" + listPage : staff ? "admin" : "tickets"), menu]);
+    [button("Назад", token ? "support-list:" + token + ":" + listPage : staff ? "support-admin-list:0" : "tickets"), menu]);
   }
   function handle({id,action,input,form,begin,clear,context={}}){
     const relevant=['help','tickets','admin','privacy'].includes(action)||action.startsWith('support-')||(action==='input'&&form?.kind?.startsWith('support-'));
@@ -186,11 +186,11 @@ export function createSupport(store,{family,outbox,adminIds=new Set(),draftProvi
       return screen('Проверьте доставку по независимым данным. Повторная отправка может создать дубликат.',
         [button('Подтвердить доставку', 'support-resend:sent:' + key)],
         [button('Повторить отправку', 'support-resend:retry:' + key, 'danger')],
-        [button('Отменить', 'support-resend:cancelled:' + key)], [button('Админка', 'admin')]);
+        [button('Отменить', 'support-resend:cancelled:' + key)], [button('Админка', 'support-admin-list:0')]);
     }
     if (op === 'support-resend') {
       admin(id, 'orders'); outbox.reconcile(id, 'support-reply:' + page, key);
-      return screen('Решение сверки сохранено.', [button('Админка', 'admin')]);
+      return screen('Решение сверки сохранено.', [button('Админка', 'support-admin-list:0')]);
     }
     if(op==='support-new') { clear(); return categoryScreen(); }
     if(op==='support-ask'){
@@ -202,18 +202,18 @@ export function createSupport(store,{family,outbox,adminIds=new Set(),draftProvi
     if(op==='support-page' && /^\d{1,6}$/.test(page ?? "")) return showTicket(id,key,Number(page));
     if(op==='support-more'){const t=ticket(id,key);requireThat(t.author_id===id,'Диалог доступен автору.');begin('support-more',{ticketId:key});return screen('Отправьте продолжение обращения.',[button('Назад','support-ticket:'+key)]);}
     if(op==='support-reply'){const t=ticket(id,key);admin(id,roleFor(t));begin('support-reply',{ticketId:key});return screen('Введите ответ. Затем проверьте предпросмотр перед отправкой.',[button('Отмена','cancel')]);}
-    if(op==='support-send'){reply(id,key);return screen('Ответ сохранён и поставлен в очередь. Статус доставки доступен в очереди.',[button('Админка','admin')]);}
+    if(op==='support-send'){reply(id,key);return screen('Ответ сохранён и поставлен в очередь. Статус доставки доступен в очереди.',[button('Админка','support-admin-list:0')]);}
     if(op==='support-close'||op==='support-assign'){setState(id,key,op==='support-close'?'closed':'assigned');return showTicket(id,key);}
-    if(op==='support-deletion'){admin(id,'orders');const r=one('SELECT * FROM deletion_requests WHERE id=?',key);requireThat(r,'Запрос не найден.');return screen(`Запрос удаления аккаунта ${r.account_id}. Требуется ручная проверка содержания, согласий и сроков хранения. Отметка означает проверку запроса, а не удаление данных.`,[button('Отметить проверенным',`support-resolve:${key}`)],[button('Админка','admin')]);}
+    if(op==='support-deletion'){admin(id,'orders');const r=one('SELECT * FROM deletion_requests WHERE id=?',key);requireThat(r,'Запрос не найден.');return screen(`Запрос удаления аккаунта ${r.account_id}. Требуется ручная проверка содержания, согласий и сроков хранения. Отметка означает проверку запроса, а не удаление данных.`,[button('Отметить проверенным',`support-resolve:${key}`)],[button('Админка','support-admin-list:0')]);}
     if(op==='support-resolve'){resolveDeletion(id,key);return screen('Запрос отмечен проверенным. Удаление личных данных и прекращение доступа требуют отдельного подтверждения. Платёжная запись остаётся.',
-      [button('Подтвердить удаление',`support-erase:${key}`,'danger')],[button('Админка','admin')]);}
-    if(op==='support-erase'){erase(id,key);return screen('Личные данные удалены из рабочей базы.',[button('Админка','admin')]);}
-    if(op==='support-repair'){admin(id,'orders');const enrollment=one("SELECT buyer_role FROM enrollments WHERE id=?",key);requireThat(enrollment,'Участник не найден.');return screen(enrollment.buyer_role==='athlete'?'Отозвать доступ приглашённого родителя? Спортсмен сохранит свой курс.':'Отозвать привязку и заблокировать общий доступ? История участника сохраняется.',[button('Подтвердить отзыв',`support-repair-confirm:${key}`,'danger')],[button('Админка','admin')]);}
-    if(op==='support-repair-confirm'){const member=repair(id,key);return screen(member?.buyer_role==='athlete'?'Доступ приглашённого родителя отозван.':'Привязка отозвана. Общий доступ заблокирован.',[button('Админка','admin')]);}
+      [button('Подтвердить удаление',`support-erase:${key}`,'danger')],[button('Админка','support-admin-list:0')]);}
+    if(op==='support-erase'){erase(id,key);return screen('Личные данные удалены из рабочей базы.',[button('Админка','support-admin-list:0')]);}
+    if(op==='support-repair'){admin(id,'orders');const enrollment=one("SELECT buyer_role FROM enrollments WHERE id=?",key);requireThat(enrollment,'Участник не найден.');return screen(enrollment.buyer_role==='athlete'?'Отозвать доступ приглашённого родителя? Спортсмен сохранит свой курс.':'Отозвать привязку и заблокировать общий доступ? История участника сохраняется.',[button('Подтвердить отзыв',`support-repair-confirm:${key}`,'danger')],[button('Админка','support-admin-list:0')]);}
+    if(op==='support-repair-confirm'){const member=repair(id,key);return screen(member?.buyer_role==='athlete'?'Доступ приглашённого родителя отозван.':'Привязка отозвана. Общий доступ заблокирован.',[button('Админка','support-admin-list:0')]);}
     if(op==='support-restore'){admin(id,'orders');return screen('Восстановить прохождение на аккаунте покупателя? Сначала проверьте заказ и личность участника.',
-      [button('Подтвердить восстановление','support-restore-confirm:'+key,'danger')],[button('Админка','admin')]);}
+      [button('Подтвердить восстановление','support-restore-confirm:'+key,'danger')],[button('Админка','support-admin-list:0')]);}
     if(op==='support-restore-confirm'){admin(id,'orders');requireThat(one("SELECT id FROM enrollments WHERE id=? AND shared_locked=1 AND athlete_id IS NULL",key),
-      'Общий доступ нельзя восстановить из этого состояния.');repair(id,key,{restoreShared:true});return screen('Общий доступ восстановлен.',[button('Админка','admin')]);}
+      'Общий доступ нельзя восстановить из этого состояния.');repair(id,key,{restoreShared:true});return screen('Общий доступ восстановлен.',[button('Админка','support-admin-list:0')]);}
     if(action==='input'){
       if(form.kind==='support-new'){clear();return categoryScreen();}
       if(form.kind==='support-ask'){const t=create(id,'general',input);clear();return showTicket(id,t.id);}

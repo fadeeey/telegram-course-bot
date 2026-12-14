@@ -65,7 +65,7 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
   function reserve(owner, orderId, role, contact) {
     return store.tx(() => {
       const order = store.one('SELECT * FROM orders WHERE id=? AND buyer_id=?', orderId, owner);
-      if ((mode === 'paykeeper-live-test' && (owner !== allowedOwner || order?.amount !== 10000)) || !order || order.status !== 'pending' || order.expires_at <= store.now() || order.buyer_role !== role) throw new AppError(409, 'Счёт уже закрыт или роль изменилась.');
+      if ((mode === 'paykeeper-live-test' && (owner !== allowedOwner || order?.amount !== 10000)) || !order || order.amount <= 0 || order.status !== 'pending' || order.expires_at <= store.now() || order.buyer_role !== role) throw new AppError(409, 'Счёт уже закрыт или роль изменилась.');
       let invoice = invoiceFor(orderId);
       if (!invoice) {
         const ref = 'KURS-' + randomUUID();

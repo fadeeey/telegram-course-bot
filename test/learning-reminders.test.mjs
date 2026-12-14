@@ -27,30 +27,15 @@ function setup(t) {
   return { store, family, profiles, blocks, outbox, reminders, member, sent, send, advance: (delta) => { now += delta; } };
 }
 
-test("привычка учитывает одну отметку, а объединённый лимит пропускает одно напоминание в сутки", async (t) => {
-  const { store, reminders, sent, send, advance } = setup(t);
-  const habit = reminders.putHabit(1, "lesson-1", "daily");
-  reminders.setPreferences(1, { enabled: 1 });
-  assert.equal(reminders.putHabit(1, "lesson-1", "daily").id, habit.id);
-  reminders.mark(1, habit.id, "skip");
-  reminders.mark(1, habit.id, "done");
-  reminders.mark(1, habit.id, "done");
-  assert.equal(store.one("SELECT count(*) n FROM habit_checks").n, 1);
-  reminders.plan();
-  await send();
-  assert.equal(sent.length, 0);
-  advance(3*day);
-  reminders.plan();
-  await send();
-  assert.equal(sent.length, 0);
-  advance(day - 5*60_000);
-  await send();
-  assert.equal(sent.length, 1);
-  reminders.plan();
-  await send();
-  assert.equal(sent.length, 1);
-  const nextMorning = reminders.quietUntil(Date.parse("2026-12-02T19:00:00Z"), "Europe/Moscow", reminders.preferences(1));
-  assert.equal(nextMorning, Date.parse("2026-12-03T06:00:00Z"));
+test('daily habit sends only for the current occurrence and respects checks and caps', async t => {
+  const {store,reminders,sent,send,advance}=setup(t);
+  const h=reminders.putHabit(1,'lesson-1','daily');
+  reminders.mark(1,h.id,'done'); reminders.plan(); await send(); assert.equal(sent.length,0);
+  advance(day-5*60_000); reminders.plan(); await send();
+  assert.equal(sent.length,1); assert.match(sent[0].text,/Выбрать одну посильную задачу/);
+  reminders.plan(); await send(); assert.equal(sent.length,1);
+  advance(day); reminders.plan(); await send(); assert.equal(sent.length,2);
+  assert.equal(store.one("SELECT count(*) n FROM habit_checks").n,1);
 });
 
 test("открытие блока переадресуется спортсмену, коммерческая серия прекращается с покупкой", async (t) => {
@@ -70,7 +55,16 @@ test("открытие блока переадресуется спортсме�
   assert.match(sent[0].text, /Блок 2/);
 });
 
-test('старые привычки сохраняются, но callbacks и ожидающие уведомления их не показывают', (t)=>{const {store,reminders}=setup(t);const h=reminders.putHabit(1,'lesson-1','daily');reminders.mark(1,h.id,'done');reminders.setPreferences(1,{enabled:1});reminders.plan();assert.equal(store.one("SELECT count(*) n FROM outbox WHERE kind='habit'").n,0);assert.equal(reminders.preparation({kind:'habit',recipient:1,data:{enrollment_id:h.enrollment_id,profile_version:1,habit:h.id}}),undefined);const view=reminders.handle({id:1,action:'habit:done:'+h.id});assert.match(view.text,/Главная/);assert.equal(store.one('SELECT count(*) n FROM habit_checks').n,1);const prefs=reminders.handle({id:1,action:'preferences'});assert.ok(!prefs.reply_markup.inline_keyboard.flat().some(b=>b.text.includes('Привычки')));});
+test('existing habit choices remain active and stale jobs cannot send', t => {
+  const {store,reminders,family,profiles,blocks,outbox}=setup(t);
+  const h=reminders.putHabit(1,'lesson-1','daily');
+  store.run("DELETE FROM learning_migrations WHERE name IN ('habits-explicit-restart-1','habits-preserve-active-1')");
+  const restarted=createReminders(store,{family,profiles,blocks,outbox,enabled:true});
+  assert.equal(store.one('SELECT state FROM habits WHERE id=?',h.id).state,'active');
+  assert.equal(restarted.preparation({kind:'habit',recipient:1,data:{enrollment_id:h.enrollment_id,profile_version:1,habit:h.id}}),undefined);
+  assert.match(restarted.handle({id:1,action:'habits'}).text,/привычки/i);
+  assert.equal(restarted.putHabit(1,'lesson-1','daily').state,'active');
+});
 
 test('настройки ведут к обращению аккаунта и безопасному экрану подключённого родителя', (t)=>{const {store,family,reminders}=setup(t);const order=store.checkout(3,{buyerRole:'athlete'});store.pay(3,order.id);const invite=family.createInvite(3),request=family.request(2,invite.token);family.verify(3,invite.id,request.code);family.confirm(3,request.id,request.version);const settings=reminders.handle({id:2,action:'settings'}),buttons=settings.reply_markup.inline_keyboard.flat();assert.ok(buttons.some(b=>b.callback_data==='account-name'));assert.ok(buttons.some(b=>b.callback_data==='family'));const view=family.handle({id:2,action:'family'});assert.match(view.text,/подключены как родитель/);assert.ok(!view.reply_markup.inline_keyboard.flat().some(b=>b.callback_data==='family-new'));assert.throws(()=>family.createInvite(2));});
 
@@ -118,9 +112,9 @@ test('legacy sent or uncertain homework suppresses duplicates while pending lega
   }
 });
 
-test('unfinished homework obeys opt-in, completion, quiet hours and daily cap', async t => {
+test('unfinished homework respects explicit opt-out, completion, quiet hours and daily cap', async t => {
   const {store,reminders,blocks,sent,send,advance}=setup(t);
-  advance(3*day);reminders.plan();assert.equal(store.one("SELECT count(*) n FROM outbox WHERE kind='homework'").n,0);
+  reminders.setPreferences(1,{enabled:0});advance(3*day);reminders.plan();assert.equal(store.one("SELECT count(*) n FROM outbox WHERE kind='homework'").n,0);
   reminders.setPreferences(1,{enabled:1,quiet_start:17*60,quiet_end:9*60});reminders.plan();
   advance(day-5*60_000);await send();assert.equal(sent.length,0);
   let job=store.one("SELECT * FROM outbox WHERE kind='homework'");assert.equal(job.status,'pending');
@@ -208,4 +202,174 @@ test('after-training follow-up defers through quiet hours and honours weekly cap
   for(let i=1;i<=3;i++) store.run("INSERT INTO outbox(key,recipient,kind,priority,due_at,data,status,sent_at) VALUES(?,1,'checkin',3,?,'{}','sent',?)",'cap:'+i,store.now(),store.now()-i*day);
   advance(deferred.due_at-store.now());await send();assert.equal(sent.length,0);assert.equal(store.one('SELECT status FROM outbox WHERE key=?',job.key).status,'cancelled');
   assert.equal(JSON.parse(job.data).enrollment_id,member.id);
+});
+
+ test('learning reminders default on without a preferences row', t => {
+  const {store, reminders, advance}=setup(t);
+  assert.equal(reminders.preferences(1).enabled,1);
+  advance(3*day); reminders.plan();
+  assert.equal(store.one("SELECT count(*) n FROM outbox WHERE kind='homework'").n,1);
+ });
+
+test('habit settings, cadence and pause are enforced at delivery', async t => {
+  const {store,reminders,profiles,sent,send,advance}=setup(t);
+  const picker=reminders.handle({id:1,action:'habit:add:lesson-1'});
+  assert.ok(picker.reply_markup.inline_keyboard.flat().some(b=>b.callback_data==='habit:set:lesson-1:training'));
+  reminders.handle({id:1,action:'habit:set:lesson-1:training'});
+  const h=store.one('SELECT * FROM habits WHERE enrollment_id=(SELECT id FROM enrollments LIMIT 1)');
+  profiles.saveSlot(1,{weekday:4,start:18*60,end:19*60});
+  advance(2*day-41*60_000); reminders.plan(); advance(60_000); await send();
+  assert.equal(sent.length,1); assert.match(sent[0].text,/Практика/);
+  reminders.handle({id:1,action:'habit:pause:'+h.id});
+  advance(7*day); reminders.plan(); await send(); assert.equal(sent.length,1);
+});
+
+test('habit does not overlap homework, and disabling its type cancels pending delivery', async t => {
+  const {store,reminders,sent,send,advance}=setup(t);
+  reminders.putHabit(1,'lesson-1','daily');
+  advance(4*day-5*60_000); reminders.plan(); await send();
+  assert.equal(sent.length,1); assert.match(sent[0].text,/задани/i);
+  advance(day); reminders.plan();
+  reminders.handle({id:1,action:'pref:kind:habit'}); await send();
+  assert.equal(sent.length,1);
+  assert.equal(JSON.parse(reminders.preferences(1).disabled).includes('habit'),true);
+  assert.ok(store.one("SELECT count(*) n FROM outbox WHERE kind='habit' AND status='cancelled'").n>=1);
+});
+
+test('stale habit jobs are not delivered after the local date changes', async t => {
+  const {reminders,sent,send,advance}=setup(t);
+  reminders.putHabit(1,'lesson-1','daily');
+  advance(day-5*60_000); reminders.plan();
+  advance(day); await send(); assert.equal(sent.length,0);
+});
+
+test('habit yields to a training reminder on the same day', async t => {
+  const {store,reminders,profiles,sent,send,advance}=setup(t);
+  store.run("UPDATE learning_catalogs SET content=json_set(content,'$.lessons[0].practiceType','training')");
+  profiles.saveSlot(1,{weekday:4,start:18*60,end:19*60});
+  reminders.putHabit(1,'lesson-1','training');
+  advance(2*day-41*60_000); reminders.plan(); advance(60_000); await send();
+  assert.equal(sent.length,0);
+  advance(2*60*60_000+35*60_000); await send();
+  assert.equal(sent.length,1); assert.match(sent[0].text,/Как прошла тренировка/);
+});
+
+function connectParent({family}) {
+  const invite=family.createInvite(1), request=family.request(2,invite.token);
+  family.verify(1,invite.id,request.code); family.confirm(1,request.id,request.version);
+}
+
+test('parent receives combined weekly and inactivity report without personal content', async t => {
+  const ctx=setup(t),{store,reminders,blocks,sent,send,advance}=ctx;
+  connectParent(ctx); reminders.plan();
+  store.event('private_answer',2,{text:'секретный личный ответ'});
+  const settings=reminders.handle({id:1,action:'parent-notifications'});
+  assert.equal(settings.reply_markup.inline_keyboard.flat().filter(x=>x.callback_data.startsWith('parent-pref:type:')).length,5);
+  advance(7*day); blocks.handle({id:1,action:'course'}); reminders.plan(); await send();
+  const parent=sent.filter(x=>x.chat_id===1);
+  assert.equal(parent.length,1); assert.match(parent[0].text,/7 дней/); assert.match(parent[0].text,/Еженедельный отчёт/);
+  assert.doesNotMatch(parent[0].text,/Выбрать одну посильную задачу|секретный личный ответ/);
+  reminders.plan(); await send(); assert.equal(sent.filter(x=>x.chat_id===1).length,1);
+  assert.equal(store.one("SELECT count(*) n FROM outbox WHERE kind='parent-report' AND status='sent'").n,1);
+});
+
+test('parent report responds to athlete completion, respects preferences and checks the link at send', async t => {
+  const ctx=setup(t),{store,reminders,blocks,sent,send,advance}=ctx;
+  connectParent(ctx); reminders.plan(); advance(3*day);
+  blocks.homework(2,'lesson-1','done'); reminders.plan();
+  assert.equal(store.one("SELECT count(*) n FROM outbox WHERE kind='parent-progress'").n,1);
+  reminders.handle({id:1,action:'parent-pref:type:complete'}); await send();
+  assert.equal(sent.filter(x=>x.chat_id===1).length,0);
+  advance(4*day); reminders.plan();
+  store.run("UPDATE family_links SET active=0 WHERE enrollment_id=(SELECT id FROM enrollments LIMIT 1)");
+  await send(); assert.equal(sent.filter(x=>x.chat_id===1).length,0);
+});
+
+test('parent report does not backfill pre-connection events and athlete actions reset inactivity', async t => {
+  const ctx=setup(t),{store,reminders,blocks,sent,send,advance}=ctx;
+  blocks.homework(1,'lesson-1','done'); connectParent(ctx); reminders.plan();
+  assert.equal(store.one("SELECT count(*) n FROM outbox WHERE kind='parent-report'").n,0);
+  advance(6*day); blocks.open(2,'lesson-1'); blocks.watch(2,'lesson-1');
+  // Rewatching is intentionally not an activity transition; use an actual habit check.
+  const h=reminders.putHabit(2,'lesson-1','daily'); reminders.mark(2,h.id,'done');
+  advance(day); reminders.plan(); await send();
+  const parent=sent.find(x=>x.chat_id===1);
+  assert.ok(parent); assert.match(parent.text,/Еженедельный отчёт/); assert.doesNotMatch(parent.text,/7 дней/);
+});
+
+test('parent opening report honours quiet hours and rechecks access', async t => {
+  const ctx=setup(t),{store,reminders,blocks,sent,send,advance}=ctx;
+  connectParent(ctx); reminders.plan(); advance(3*day); blocks.homework(2,'lesson-1','done');
+  advance(4*day); reminders.handle({id:1,action:'parent-pref:type:weekly'}); reminders.handle({id:1,action:'parent-pref:type:inactive'});
+  let form; const begin=kind=>{form={kind};};
+  reminders.handle({id:1,action:'parent-pref:quiet',begin});
+  reminders.handle({id:1,action:'input',form,input:'18:00–19:00',clear:()=>{}});
+  reminders.plan(); await send(); assert.equal(sent.filter(x=>x.chat_id===1).length,0);
+  const job=store.one("SELECT * FROM outbox WHERE kind='parent-progress'"); assert.equal(job.status,'pending');
+  advance(job.due_at-store.now()); await send();
+  const parent=sent.filter(x=>x.chat_id===1); assert.equal(parent.length,1); assert.match(parent[0].text,/Открыт новый блок/);
+});
+
+test('parent course completion is sent once without duplicate block completion', async t => {
+  const ctx=setup(t),{reminders,blocks,sent,send,advance}=ctx;
+  connectParent(ctx); reminders.plan(); advance(1);
+  for(let i=1;i<=6;i++){
+    if(i>1){advance(7*day);blocks.open(2,`lesson-${i}`);blocks.watch(2,`lesson-${i}`);}
+    blocks.homework(2,`lesson-${i}`,'done');
+  }
+  reminders.plan(); await send();
+  const parent=sent.filter(x=>x.chat_id===1); assert.equal(parent.length,1);
+  assert.match(parent[0].text,/завершил курс/); assert.doesNotMatch(parent[0].text,/завершил блок/);
+});
+
+test('parent weekly cap suppresses a new report', async t => {
+  const ctx=setup(t),{store,reminders,outbox,sent,send,advance}=ctx;
+  connectParent(ctx); reminders.plan(); advance(7*day);
+  for(let i=0;i<3;i++) {
+    outbox.enqueue({key:'cap-fixture:'+i,recipient:1,kind:'checkin',dueAt:store.now()-day*(i+1)});
+    store.run("UPDATE outbox SET status='sent',sent_at=? WHERE key=?",store.now()-day*(i+1),'cap-fixture:'+i);
+  }
+  reminders.plan(); await send(); assert.equal(sent.filter(x=>x.chat_id===1).length,0);
+});
+
+test('parent progress survives midnight quiet hours and is sent only once', async t => {
+  const ctx=setup(t),{store,reminders,blocks,sent,send,advance}=ctx;
+  connectParent(ctx); reminders.plan(); advance(3*day+4*60*60_000);
+  blocks.homework(2,'lesson-1','done'); reminders.plan(); await send();
+  assert.equal(sent.filter(x=>x.chat_id===1).length,0);
+  const job=store.one("SELECT * FROM outbox WHERE kind='parent-progress'"); assert.equal(job.status,'pending');
+  advance(job.due_at-store.now()); await send();
+  assert.equal(sent.filter(x=>x.chat_id===1).length,1); assert.match(sent.find(x=>x.chat_id===1).text,/завершил блок/);
+  reminders.plan(); await send(); assert.equal(sent.filter(x=>x.chat_id===1).length,1);
+});
+
+test('parent progress waits for weekly quota and combines pending events without replay', async t => {
+  const ctx=setup(t),{store,reminders,blocks,outbox,sent,send,advance}=ctx;
+  connectParent(ctx); reminders.plan(); advance(3*day);
+  for(let i=1;i<=3;i++) {
+    outbox.enqueue({key:'parent-quota:'+i,recipient:1,kind:'checkin',dueAt:store.now()-i*day});
+    store.run("UPDATE outbox SET status='sent',sent_at=? WHERE key=?",store.now()-i*day,'parent-quota:'+i);
+  }
+  blocks.homework(2,'lesson-1','done'); reminders.plan(); await send();
+  assert.equal(sent.filter(x=>x.chat_id===1).length,0);
+  advance(4*day); reminders.plan(); await send();
+  assert.equal(sent.filter(x=>x.chat_id===1).length,1);
+  const text=sent.find(x=>x.chat_id===1).text;
+  assert.match(text,/завершил блок/); assert.match(text,/Открыт новый блок/);
+  reminders.plan(); await send(); assert.equal(sent.filter(x=>x.chat_id===1).length,1);
+});
+
+test('disabling a parent event drops queued and disabled-period events', async t => {
+  const ctx=setup(t),{reminders,blocks,sent,send,advance}=ctx;
+  connectParent(ctx); reminders.plan(); advance(3*day); blocks.homework(2,'lesson-1','done'); reminders.plan();
+  reminders.handle({id:1,action:'parent-pref:type:complete'});
+  reminders.handle({id:1,action:'parent-pref:type:complete'});
+  await send(); assert.equal(sent.filter(x=>x.chat_id===1).length,0);
+});
+
+test('learning planning does not enable marketing when its separate switch is off', t => {
+  const {store,family,profiles,blocks,outbox}=setup(t);
+  store.run("UPDATE accounts SET audience='adult',marketing=1 WHERE id=3");
+  const reminders=createReminders(store,{family,profiles,blocks,outbox,enabled:true,marketingEnabled:false});
+  reminders.plan(); assert.equal(store.one("SELECT count(*) n FROM outbox WHERE kind='marketing'").n,0);
 });
