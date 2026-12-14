@@ -48,7 +48,7 @@ export function createAudience(store, { family, authorize, enabled = false }) {
     ];
     return screen("Статистика предпросмотра\n\n" +
       sections.map(([title, rows]) => title + "\n" + (rows.join("\n") || "Пока нет данных.")).join("\n\n").slice(0, 3800),
-    [button("Админка", "admin")], [menu]);
+    [button("Админка", "support-admin-list:0")], [menu]);
   }
   function handle({ id, action }) {
     if (action === "staff-stats") return stats(id);

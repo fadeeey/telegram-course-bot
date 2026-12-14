@@ -54,7 +54,7 @@ test('manual revocation cannot affect a paid purchase and stale notices do not r
   assert.equal(app.store.one("SELECT status FROM orders WHERE id=?",order.id).status,'paid');
 });
 
-test('family invite follows grant revocation and cannot be restored over a linked purchase', t => {
+test('grant revocation detaches family and restored grant does not affect a separate purchase', t => {
   const app = createLearningApplication(':memory:', {secret:'grant-test',ownerIds:new Set([99])});
   t.after(() => app.close());
   const e=app.grants.grant(99,10,'parent');
@@ -68,7 +68,17 @@ test('family invite follows grant revocation and cannot be restored over a linke
   assert.equal(app.family.access(11),undefined);
   const order=app.store.checkout(11,{buyerRole:'athlete'});
   app.store.pay(11,order.id);
-  assert.throws(()=>app.grants.grant(99,10,'parent'),/связанного участника/);
+  assert.equal(app.store.one('SELECT 1 FROM family_links WHERE enrollment_id=?',e.id),undefined);
+  assert.equal(app.grants.grant(99,10,'parent').id,e.id);
   assert.equal(app.family.access(11).order_id,order.id);
-  assert.equal(app.store.one('SELECT status FROM orders WHERE id=?',e.order_id).status,'revoked');
+  assert.equal(app.store.one('SELECT athlete_id FROM enrollments WHERE id=?',e.id).athlete_id,null);
+  assert.equal(app.store.one('SELECT status FROM orders WHERE id=?',e.order_id).status,'granted');
+});
+
+test('manual grant is blocked while a previous provider invoice is unresolved',t=>{
+  let now=1000;
+  const app=createLearningApplication(':memory:',{secret:'grant-test',ownerIds:new Set([99]),now:()=>now,config:{orderTtlMs:100},payment:{mode:'paykeeper-live',method:'',terminal:'https://merchant.example',client:{},fiscalProfile:'service_full_no_vat'}});t.after(()=>app.close());
+  app.store.observe({id:1});const order=app.store.checkout(1,{buyerRole:'athlete'}),invoice=app.payments.reserve(1,order.id,'athlete');
+  app.store.run('UPDATE learning_provider_invoices SET issue_attempted=1 WHERE ref=?',invoice.ref);now=1100;app.store.expire();
+  assert.throws(()=>app.grants.grant(99,1),/уточняется/);assert.equal(app.family.access(1),undefined);
 });

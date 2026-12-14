@@ -93,3 +93,15 @@ export function bindVerifiedMedia(contract, media) {
   }
   return media;
 }
+
+// An invalid allowlist never grants a partial set of owner privileges.
+export function learningOwnerIds(value = '') {
+  if (!value.trim()) return new Set();
+  const parts=value.split(',').map(part=>part.trim());
+  if (parts.some(part=>!/^\d+$/.test(part) || !Number.isSafeInteger(Number(part)) || Number(part)<=0)) return new Set();
+  return new Set(parts.map(Number));
+}
+
+export function learningNotificationSettings(value) {
+  return { remindersEnabled: [undefined, '', '1'].includes(value), marketingEnabled: value === '1' };
+}

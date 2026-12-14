@@ -125,6 +125,13 @@ export function createFamily(store, { username = '', remindersEnabled = false, a
     moveInvites(e.id,'revoked',actorId);moveRequests(e.id,null,actorId);
     run('INSERT INTO family_audit VALUES(?,?,?,?,?)',randomUUID(),e.id,actorId,now(),restoreShared?'restore_shared':'revoke');return access(e.buyer_id);
   });}
+  function revokeGrantLinks(enrollment, actorId) {
+    moveInvites(enrollment.id,'revoked',actorId,true);
+    moveRequests(enrollment.id,null,actorId);
+    run('DELETE FROM family_links WHERE enrollment_id=?',enrollment.id);
+    if (self(enrollment)) run('UPDATE enrollments SET parent_id=NULL WHERE id=?',enrollment.id);
+    else run('UPDATE enrollments SET athlete_id=NULL WHERE id=?',enrollment.id);
+  }
   function review(id){const a=access(id);requireThat(a?.role==='athlete','Проверить профиль может спортсмен.');run('UPDATE family_links SET reviewed=1 WHERE enrollment_id=? AND account_id=? AND active=1',a.id,id);return access(id);}
   function expiredOwnerScreen(id,inviteId){
     const inv=one('SELECT * FROM family_invites WHERE id=?',inviteId);
@@ -149,5 +156,5 @@ export function createFamily(store, { username = '', remindersEnabled = false, a
     if(action.startsWith('family-confirm:')){const [,rid,v]=action.split(':');const a=confirm(id,rid,v);return screen(a.role==='parent'?'Родитель подключён. Ему доступен просмотр курса и прогресса.':'Спортсмен подключён. Ему доступны общий профиль и сохранённый прогресс, вам — библиотека всех шести блоков.'+(remindersEnabled?' Учебные уведомления включены по умолчанию; их можно настроить или выключить в настройках.':''),[menu]);}
     if(action==='family-reviewed'){review(id);return screen('Профиль проверен.',[menu]);}
   }
-  return {handle,access,activeEnrollment,initializeChoice,choose,hasInviteHistory,createInvite,request,reissue,verify,confirm,repair,review};
+  return {handle,access,activeEnrollment,initializeChoice,choose,revokeGrantLinks,hasInviteHistory,createInvite,request,reissue,verify,confirm,repair,review};
 }

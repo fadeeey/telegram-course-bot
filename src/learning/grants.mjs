@@ -17,6 +17,7 @@ export function createGrants(store, { family, outbox, authorize = () => false } 
     if (!validId(target) || !['athlete', 'parent'].includes(role)) throw new Error('Некорректный получатель или роль.');
     if (store.account(target)?.deleted_at != null) throw new Error('Аккаунт удалён.');
     if (family.access(target) || store.one("SELECT 1 FROM orders WHERE buyer_id=? AND status IN ('pending','paid','granted')", target)) throw new Error('У аккаунта уже есть доступ или активный заказ.');
+    if (store.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='learning_provider_invoices'") && store.one(`SELECT 1 FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id WHERE i.owner_id=? AND o.status IN ('expired','cancelled') AND i.payment_id IS NULL AND i.resolution<>'closed_unpaid' AND (i.invoice IS NOT NULL OR i.issue_attempted=1)`,target)) throw new Error('Статус предыдущего счёта уточняется.');
     const old = store.one("SELECT e.* FROM enrollments e JOIN orders o ON o.id=e.order_id WHERE e.buyer_id=? AND o.status='revoked' AND o.category='manual_grant' ORDER BY e.rowid DESC LIMIT 1", target);
     if (store.one('SELECT 1 FROM family_links WHERE account_id=? AND active=1 AND enrollment_id<>?', target, old?.id ?? '')) throw new Error('Аккаунт уже связан с семейным доступом.');
     if (old && store.one(`SELECT 1 FROM family_links l JOIN enrollments e ON e.id=l.enrollment_id
@@ -47,6 +48,7 @@ export function createGrants(store, { family, outbox, authorize = () => false } 
     const enrollment = store.one(`SELECT e.* FROM enrollments e JOIN orders o ON o.id=e.order_id
       WHERE e.buyer_id=? AND o.status='granted' AND o.category='manual_grant'`, target);
     if (!enrollment) throw new Error('Активная ручная выдача не найдена.');
+    family.revokeGrantLinks(enrollment,actor);
     store.run("UPDATE orders SET status='revoked' WHERE id=? AND status='granted' AND category='manual_grant'", enrollment.order_id);
     store.run('INSERT INTO learning_grant_audit VALUES(?,?,?,?,?,?)', randomUUID(), enrollment.id, target, actor, 'revoke', store.now());
     return enrollment;

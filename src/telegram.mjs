@@ -8,7 +8,7 @@ import { openStore } from "./store.mjs";
 import { telegramCourse } from "./telegram-course.mjs";
 import { coursePrice, releaseLessons } from "./course-release.mjs";
 import { releaseMedia } from "./release-media.mjs";
-import { loadContract, verifyBot, callbackListenHost, bindVerifiedMedia, validateLiveTest, validateLive } from "./runtime/contract.mjs";
+import { loadContract, verifyBot, callbackListenHost, bindVerifiedMedia, validateLiveTest, validateLive, learningOwnerIds, learningNotificationSettings } from "./runtime/contract.mjs";
 import { startHealth } from "./runtime/health.mjs";
 import { openUpdateQueue } from "./telegram-update-queue.mjs";
 import { armShutdownDeadline, closeServerOnAbort, cleanupAll } from "./runtime/shutdown.mjs";
@@ -276,7 +276,7 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
       } else {
         try {
           const content = !release && query.data === "demo" ? demoScreen : await getScreen(chat, query.data, undefined,
-            { user: query.from, updateId: update.update_id });
+            { user: query.from, updateId: update.update_id, chatType: "private", chat: { id: chat, type: "private" } });
           const hasMedia = query.message.video || query.message.document || navigation.clip?.(chat);
           const asset = content?.clip && media.get(content.clip);
           if (learning && content?.restricted && query.message.has_protected_content !== true) {
@@ -332,11 +332,12 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
     if (message?.chat?.type !== "private" || typeof message.text !== "string") return;
     const text = message.text.trim();
     if (learning) {
-      const context = { user: message.from, updateId: update.update_id };
-      const match = /^\/(start|course|help|settings|admin|id)(?:@([A-Za-z0-9_]+))?(?:\s+(\S+))?$/i.exec(text);
+      const context = { user: message.from, updateId: update.update_id, chatType: message.from?.id === message.chat.id ? "private" : undefined, chat: { id: message.chat.id, type: "private" } };
+      const match = /^\/(start|course|help|settings|admin|staff|id)(?:@([A-Za-z0-9_]+))?(?:\s+(\S+))?$/i.exec(text);
       if (match && (!match[2] || match[2].toLowerCase() === username.toLowerCase())) {
         const action = match[1].toLowerCase();
         const input = match[3];
+        if (action === "staff") return sendCommand(message.chat.id, "support-admin-list:0", undefined, context);
         const invitation = action === "start" && /^child_([A-Za-z0-9_-]{32})$/.exec(input);
         if (invitation) return sendCommand(message.chat.id, "child-start", invitation[1], context);
         const link = action === "start" && /^go_(course|help|habits|settings|tickets|training)$/.exec(input);
@@ -525,6 +526,8 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
     if (learning) {
       const { createLearningApplication } = await import("./learning/app.mjs");
       const adminIds = new Set((process.env.LEARNING_ADMIN_IDS || "").split(",").map((value) => Number(value.trim())).filter((id) => Number.isSafeInteger(id) && id > 0));
+      const ownerIds = learningOwnerIds(process.env.LEARNING_OWNER_IDS);
+      const notifications = learningNotificationSettings(process.env.LEARNING_REMINDERS);
       const secret = process.env.LEARNING_SECRET;
       if (!/^[a-f0-9]{64}$/i.test(secret ?? "")) throw new Error("Нужны 32 случайных байта в hex в LEARNING_SECRET.");
       let payment, config;
@@ -555,7 +558,7 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
       }
       if (simulatedPayment) config = { environment: "learning-simulated-staging" };
       learningApp = createLearningApplication(join(learningStateDir, "telegram-learning-" + bot.id + ".sqlite"), {
-        secret, botId: bot.id, username: bot.username, media, adminIds, enabled: process.env.LEARNING_REMINDERS === "1", payment, config, simulatedPayment,
+        secret, botId: bot.id, username: bot.username, media, adminIds, ownerIds, enabled: notifications.marketingEnabled, remindersEnabled: notifications.remindersEnabled, payment, config, simulatedPayment,
         excludedRecipient: demoId ? Number(demoId) : undefined,
       });
       if (demoId) {
