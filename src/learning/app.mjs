@@ -119,7 +119,7 @@ export function createLearningApplication(path, {
             }
             if (job.kind === "grant-open") {
               const access = family.access(job.recipient);
-              if (!access || access.id !== job.data.enrollment_id || !family.activeEnrollment(access.id) || !store.one("SELECT 1 FROM learning_grant_audit WHERE id=? AND operation='grant' AND enrollment_id=? AND target_id=? AND NOT EXISTS (SELECT 1 FROM learning_grant_audit later WHERE later.enrollment_id=learning_grant_audit.enrollment_id AND later.operation='revoke' AND later.rowid>learning_grant_audit.rowid)", job.data.audit_id, access.id, job.recipient)) return;
+              if (!access || access.id !== job.data.enrollment_id || !family.activeEnrollment(access.id) || !store.one("SELECT 1 FROM learning_grant_audit WHERE id=? AND operation IN ('grant','promotion') AND enrollment_id=? AND target_id=? AND NOT EXISTS (SELECT 1 FROM learning_grant_audit later WHERE later.enrollment_id=learning_grant_audit.enrollment_id AND later.operation='revoke' AND later.rowid>learning_grant_audit.rowid)", job.data.audit_id, access.id, job.recipient)) return;
               return { text: "🎉 Доступ к курсу открыт.", reply_markup: username && { inline_keyboard: [[{ text: "Открыть курс", url: "https://t.me/" + username + "?start=go_course" }]] } };
             }
             if (job.kind === "payment") {

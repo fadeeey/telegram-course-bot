@@ -51,5 +51,26 @@ export function createGrants(store, { family, outbox, authorize = () => false } 
     store.run('INSERT INTO learning_grant_audit VALUES(?,?,?,?,?,?)', randomUUID(), enrollment.id, target, actor, 'revoke', store.now());
     return enrollment;
   });
-  return { grant, revoke };
+  const redeemPromotion = (buyer, orderId, expectedRole) => store.tx(() => {
+    if (!validId(buyer) || !['athlete', 'parent'].includes(expectedRole) || !store.account(buyer) || store.account(buyer).deleted_at != null) throw new Error('Некорректный покупатель или роль.');
+    const order = store.one("SELECT * FROM orders WHERE id=? AND buyer_id=? AND category='promotion' AND amount=0", orderId, buyer);
+    if (!order || order.buyer_role !== expectedRole) throw new Error('Промокод или роль недоступны.');
+    if (order.status === 'granted') return store.one('SELECT * FROM enrollments WHERE order_id=?', order.id);
+    if (order.status !== 'pending' || order.expires_at <= store.now() || family.access(buyer) || store.purchaseEligibility(buyer) !== 'available') throw new Error('Заказ больше недоступен.');
+    const promo = store.one('SELECT * FROM promo_codes WHERE id=?', order.promo_id);
+    if (!promo || promo.percent !== 100 || promo.revoked || (promo.expires_at !== null && promo.expires_at <= store.now()) || (promo.buyer_id !== null && promo.buyer_id !== buyer)) throw new Error('Промокод больше недоступен.');
+    if (store.one("SELECT 1 FROM orders WHERE promo_id=? AND buyer_id=? AND id<>? AND status IN ('paid','refunded','granted','revoked')", promo.id, buyer, order.id)) throw new Error('Промокод уже использован.');
+    if (store.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='learning_provider_invoices'") && store.one(`SELECT 1 FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id
+      WHERE i.owner_id=? AND (i.order_id=? OR (o.status IN ('expired','cancelled') AND i.payment_id IS NULL AND i.resolution<>'closed_unpaid' AND (i.invoice IS NOT NULL OR i.issue_attempted=1)))`, buyer, order.id)) throw new Error('Есть неподтверждённый платёжный счёт.');
+    const id = randomUUID(), at = store.now(), auditId = randomUUID();
+    store.run("UPDATE orders SET status='granted' WHERE id=? AND status='pending'", order.id);
+    store.run('INSERT INTO enrollments(id,order_id,buyer_id,created_at,buyer_role,athlete_id) VALUES(?,?,?,?,?,?)', id, order.id, buyer, at, expectedRole, expectedRole === 'athlete' ? buyer : null);
+    store.run('INSERT INTO learning_enrollment_catalogs VALUES (?,?)', id, store.config.catalogVersion);
+    store.run('INSERT INTO participants(enrollment_id,zone,updated_at) VALUES(?,?,?)', id, store.config.zone, at);
+    store.run('UPDATE accounts SET audience=?,marketing=0 WHERE id=?', expectedRole === 'athlete' ? 'athlete' : 'adult', buyer);
+    store.run('INSERT INTO learning_grant_audit VALUES(?,?,?,?,?,?)', auditId, id, buyer, buyer, 'promotion', at);
+    outbox.enqueue({ key: `grant-open:${auditId}`, recipient: buyer, kind: 'grant-open', data: { enrollment_id:id, audit_id:auditId } });
+    return store.one('SELECT * FROM enrollments WHERE id=?', id);
+  });
+  return { grant, revoke, redeemPromotion };
 }
