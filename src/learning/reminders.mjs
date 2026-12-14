@@ -2,10 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { addDays, day, instant, local, minute, parseTime, showTime } from "./time.mjs";
 import { buy, button, course, help, menu, migrate, requireThat, screen } from "./ui.mjs";
 
-const prefsButton = button("Уведомления", "preferences");
-const habitButton = button("Мои привычки", "habits");
-const profileButton = button("Профиль", "profile");
-const trainingButton = button("Расписание тренировок", "training");
+const prefsButton = button("🔔 Уведомления", "preferences");
+const habitButton = button("🌱 Мои привычки", "habits");
+const profileButton = button("👤 Профиль", "profile");
+const trainingButton = button("📅 Тренировки", "training");
 const kinds = { training: "Тренировки", homework: "Домашние задания", habit: "Привычки", checkin: "Короткие вопросы" };
 const softKinds = Object.keys(kinds).filter((kind) => kind !== "habit");
 const uuid = /^[a-f0-9-]{36}$/;
@@ -242,7 +242,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       !access && user?.audience === "athlete" && store.purchaseEligibility(id) === "available" && [buy],
       !access && user?.audience === "adult" && (enabled || user.marketing) && [button(user.marketing ? "Отключить напоминания о курсе" : "Напомнить о курсе", user.marketing ? "marketing:off" : "marketing:ask")],
       ownsParentOrder && [button("Мой заказ", "my-order")],
-      access && (access.role === "parent" || access.buyer_id === id) && access.role !== "locked" && [button("Семейный доступ", "family")],
+      access && (access.role === "parent" || access.buyer_id === id) && access.role !== "locked" && [button("👨‍👩‍👧 Семейный доступ", "family")],
       [button("Правила курса", "rules-settings")],
       [button("Подтверждения", "receipts"), button("Мои данные", "privacy")], [menu]);
   }

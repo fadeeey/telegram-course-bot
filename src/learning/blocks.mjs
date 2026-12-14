@@ -100,8 +100,8 @@ export function createBlocks(store, { access, media = new Map(), profile = () =>
     const assignmentOpen=a.role!=='parent'&&p.watched_at!=null&&p.completed_at==null&&p.homework_status!=='done';
     const rows=[];
     if(assignmentOpen)rows.push([button('Продолжить задание',`homework:${bid}`,'primary')]);
-    rows.push([button(p.started_at!=null?'Пересмотреть видео':'Открыть блок',`video:${bid}`,assignmentOpen?undefined:'primary')]);
-    if(!assignmentOpen&&(a.role==='parent'||p.watched_at!=null))rows.push([button('Открыть задание',`homework:${bid}`)]);
+    rows.push([button(p.started_at!=null?'▶️ Пересмотреть видео':'▶️ Смотреть видео',`video:${bid}`,assignmentOpen?undefined:'primary')]);
+    if(!assignmentOpen&&(a.role==='parent'||p.watched_at!=null))rows.push([button('📝 Открыть задание',`homework:${bid}`)]);
     const statusText={done:'Выполнил',later:'Позже',partial:'Частично',difficulty:'Возникла сложность'};
     const stage=a.role==='parent'?'':p.completed_at!=null?'\n\nБлок завершён.':p.watched_at!=null?`\n\nВидео просмотрено. Задание: ${statusText[p.homework_status]??'ещё не отмечено'}.`:p.started_at!=null?'\n\nВидео открыто. Подтвердите просмотр, чтобы перейти к заданию.':'';
     return screen(`${l.title} · ${l.topic}\n\n${l.summary}${stage}${a.role==='parent'?'\n\nБиблиотека родителя. Действия не меняют прогресс.':''}`,...rows,neighbours(id,bid),...footer(a));
@@ -114,13 +114,13 @@ export function createBlocks(store, { access, media = new Map(), profile = () =>
       if(a.role==='locked')return screen('Привязка отозвана. Для восстановления доступа обратитесь в поддержку.',[help,menu]);
       clear?.();
       const state=overview(id),lessons=catalogFor(a),rows=[];if(a.role==='athlete'&&!a.reviewed)rows.push([button('Проверить профиль и расписание','profile'),button('Всё верно','family-reviewed')]);
-      rows.push([button(a.role==='parent'||state.status==='completed'||state.status==='pause'?'Блоки курса':'Продолжить',a.role==='parent'||state.status==='completed'||state.status==='pause'?'blocks':`block:${state.current}`,'primary')]);
+      rows.push([button(a.role==='parent'||state.status==='completed'||state.status==='pause'?'📚 Блоки курса':'▶️ Продолжить',a.role==='parent'||state.status==='completed'||state.status==='pause'?'blocks':`block:${state.current}`,'primary')]);
       const current=state.steps.find(s=>s.id===state.current);
-      const remaining=state.status==='pause'&&state.opens_at!=null?'\nСледующий блок откроется '+showDate(state.opens_at,profile(a.id)?.zone??store.config.zone)+'. Осталось '+showRemaining(state.opens_at-now())+'.':current?.watched_at!=null && a.role!=='parent'?'\nПосле выполнения задания следующий блок откроется не раньше '+showDate(current.watched_at+store.curriculum(a.id).pauseMs,profile(a.id)?.zone??store.config.zone)+'.':'';
+      const remaining=state.status==='pause'&&state.opens_at!=null?(a.role==='parent'?'\nДля спортсмена следующий блок откроется ':'\nСледующий блок откроется ')+showDate(state.opens_at,profile(a.id)?.zone??store.config.zone)+'. Осталось '+showRemaining(state.opens_at-now())+'.':current?.watched_at!=null && a.role!=='parent'?'\nПосле выполнения задания следующий блок откроется не раньше '+showDate(current.watched_at+store.curriculum(a.id).pauseMs,profile(a.id)?.zone??store.config.zone)+'.':'';
       const statuses={done:'выполнено',later:'позже',partial:'частично',difficulty:'есть сложность'};
       const assignmentSummary=a.role==='parent'?'\n\nЗадания:\n'+state.steps.map((step,i)=>`${i+1}. ${step.title}: ${statuses[step.homework_status]??'не отмечено'}`).join('\n'):'';
       const parentSummary=(current?`\nТекущий блок: ${state.steps.indexOf(current)+1}. ${current.title}.`:'\nКурс завершён. Все материалы остаются доступны.');
-      return screen(`Главная\n\nЗавершено блоков: ${state.completed} из ${lessons.length}.`+parentSummary+remaining+assignmentSummary+(a.role==='parent'?'\nУ спортсмена общий профиль и прогресс.':''),...rows,...(rows.some(row=>row.some(b=>b.callback_data==='blocks'))?[]:[[button('Блоки курса','blocks')]]),[button('Настройки','settings'),help]);
+      return screen(`Главная\n\nЗавершено блоков: ${state.completed} из ${lessons.length}.`+parentSummary+remaining+assignmentSummary+(a.role==='parent'?'\nУ спортсмена общий профиль и прогресс.':''),...rows,...(rows.some(row=>row.some(b=>b.callback_data==='blocks'))?[]:[[button('📚 Блоки курса','blocks')]]),[button('⚙️ Настройки','settings'),help]);
     }
     if(action==='blocks'){const memberView=member(id);return screen('Блоки курса',...overview(id).steps.map(s=>[button(`${s.state==='locked'&&memberView.role!=='parent'?'🔒 ':s.state==='completed'?'✓ ':''}${s.title}`,`block:${s.id}`)]),[button('← Назад','course')],[help]);}
     const [op,bid,status]=action.split(':');if(!['block','video','watch','homework','hw','finish','notes'].includes(op))return;

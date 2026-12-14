@@ -16,10 +16,10 @@ export function screen(text, ...rows) {
   return { text, reply_markup: { inline_keyboard: rows.filter((row) => row?.length) } };
 }
 
-export const menu = button("На главную", "start");
-export const course = button("На главную", "course");
-export const buy = button("Купить курс", "buy", "primary");
-export const help = button("Поддержка", "help");
+export const menu = button("🏠 На главную", "start");
+export const course = button("🏠 На главную", "course");
+export const buy = button("🛒 Купить курс", "buy", "primary");
+export const help = button("💬 Поддержка", "help");
 export const rules = button("Правила курса", "rules");
 export const money = (amount) => new Intl.NumberFormat("ru-RU").format(amount / 100) + " ₽";
 

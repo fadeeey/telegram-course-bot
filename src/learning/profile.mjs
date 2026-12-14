@@ -5,8 +5,8 @@ import { parseTime, showTime, validZone, zoneLabel } from "./time.mjs";
 const cities = [["Москва", "Europe/Moscow"], ["Екатеринбург", "Asia/Yekaterinburg"], ["Новосибирск", "Asia/Novosibirsk"], ["Владивосток", "Asia/Vladivostok"]];
 const days = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 const segmenter = new Intl.Segmenter("ru");
-const profileButton = button("Профиль", "profile");
-const training = button("Расписание тренировок", "training:profile");
+const profileButton = button("👤 Профиль", "profile");
+const training = button("📅 Тренировки", "training:profile");
 const uuid = /^[a-f0-9-]{36}$/;
 const profanity = /^(?:хуй|ху[ея]м?|пизда|пиздец|ебать|ёбать|бля|блядь|сука|мудак)[.!]?$/iu;
 

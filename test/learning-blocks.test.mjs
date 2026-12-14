@@ -110,3 +110,23 @@ test('video and assignment navigation follows available neighbours and protects 
   assert.throws(()=>b.handle({id:2,action:'video:lesson-6'}));
   s.close();
 });
+
+test('parent home renders progress and provides all six videos and assignments without changes',()=>{
+  const {s,f,b}=setup();
+  const inv=f.createInvite(1),r=f.request(2,inv.token);f.verify(1,inv.id,r.code);f.confirm(1,r.id,r.version);
+  const before=s.all('SELECT * FROM block_progress');
+  const home=b.handle({id:1,action:'course'});
+  assert.match(home.text,/Завершено блоков: 0 из 6/);
+  assert.match(home.text,/Задания:/);
+  assert.ok(buttons(home).some(x=>x.callback_data==='blocks' && x.text.includes('📚')));
+  const list=b.handle({id:1,action:'blocks'});
+  assert.doesNotMatch(JSON.stringify(list),/🔒|закрыт/);
+  for(let i=1;i<=6;i++){
+    const card=b.handle({id:1,action:`block:lesson-${i}`});
+    assert.ok(buttons(card).some(x=>x.callback_data===`video:lesson-${i}`));
+    assert.ok(buttons(card).some(x=>x.callback_data===`homework:lesson-${i}`));
+    assert.ok(b.handle({id:1,action:`video:lesson-${i}`}).clip);
+    assert.match(b.handle({id:1,action:`homework:lesson-${i}`}).text,/домашнее задание/);
+  }
+  assert.deepEqual(s.all('SELECT * FROM block_progress'),before);s.close();
+});
