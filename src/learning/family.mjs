@@ -38,9 +38,10 @@ export function createFamily(store, { username = '', authorizeRepair = () => fal
   }
   const self = e => e.buyer_role === 'athlete';
   const slot = e => one('SELECT * FROM family_links WHERE enrollment_id=? AND active=1', e.id);
+  const activeEnrollment = id => one("SELECT e.* FROM enrollments e JOIN orders o ON o.id=e.order_id WHERE e.id=? AND o.status IN ('paid','granted')", id);
   function access(id) {
     if (store.account(id)?.deleted_at != null) return;
-    const e = one(`SELECT e.* FROM enrollments e JOIN orders o ON o.id=e.order_id WHERE o.status='paid' AND
+    const e = one(`SELECT e.* FROM enrollments e JOIN orders o ON o.id=e.order_id WHERE o.status IN ('paid','granted') AND
       (e.buyer_id=? OR EXISTS(SELECT 1 FROM family_links l WHERE l.enrollment_id=e.id AND l.account_id=? AND l.active=1))`, id, id);
     if (!e) return;
     const link = slot(e);
@@ -54,7 +55,7 @@ export function createFamily(store, { username = '', authorizeRepair = () => fal
   const hasInviteHistory = id => Boolean(one('SELECT 1 FROM family_requests WHERE account_id=? LIMIT 1',id));
   const buyer = id => { const e=access(id); requireThat(e && e.buyer_id===id && ['shared','parent','athlete'].includes(e.role),'Приглашение доступно покупателю активного курса.'); return e; };
   const available = id => store.account(id)?.deleted_at == null &&
-    !one("SELECT e.id FROM enrollments e JOIN orders o ON o.id=e.order_id WHERE o.status='paid' AND (e.buyer_id=? OR e.athlete_id=? OR e.parent_id=?)",id,id,id) &&
+    !one("SELECT e.id FROM enrollments e JOIN orders o ON o.id=e.order_id WHERE o.status IN ('paid','granted') AND (e.buyer_id=? OR e.athlete_id=? OR e.parent_id=?)",id,id,id) &&
     !one('SELECT 1 FROM family_links WHERE account_id=? AND active=1',id) &&
     !one("SELECT id FROM orders WHERE buyer_id=? AND status='pending' AND expires_at>?",id,now());
   function createInvite(id, recoveryId) { return tx(() => {
@@ -130,5 +131,5 @@ export function createFamily(store, { username = '', authorizeRepair = () => fal
     if(action.startsWith('family-confirm:')){const [,rid,v]=action.split(':');const a=confirm(id,rid,v);return screen(a.role==='parent'?'Родитель подключён. Ему доступен просмотр курса и прогресса.':'Спортсмен подключён. Ему доступны общий профиль и текущий блок, вам — библиотека курса.',[menu]);}
     if(action==='family-reviewed'){review(id);return screen('Профиль проверен.',[menu]);}
   }
-  return {handle,access,hasInviteHistory,createInvite,request,reissue,verify,confirm,repair,review};
+  return {handle,access,activeEnrollment,hasInviteHistory,createInvite,request,reissue,verify,confirm,repair,review};
 }
