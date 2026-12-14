@@ -20,10 +20,10 @@ export function createLearningApplication(path, {
   try {
     let support;
     const outbox = createOutbox(store, { authorizeReconciliation: id => support?.authorized(id, "orders") === true, excludedRecipient });
-    const family = createFamily(store, { username, authorizeRepair: (id) => support?.authorized(id, "orders") });
+    const family = createFamily(store, { username, remindersEnabled: enabled, authorizeRepair: (id) => support?.authorized(id, "orders") });
     const grants = createGrants(store, { family, outbox, authorize: id => ownerIds.has(id) });
     const profiles = createProfiles(store, family.access);
-    const blocks = createBlocks(store, { access: family.access, media, profile: profiles.profile, enqueue: outbox.enqueue });
+    const blocks = createBlocks(store, { access: family.access, media, remindersEnabled: enabled, profile: profiles.profile, enqueue: outbox.enqueue });
     const reminders = createReminders(store, { family, profiles, blocks, outbox, enabled, username });
     support = createSupport(store, { family, outbox, adminIds, homeworkView: (id, blockId, enrollmentId) => {
       const member = family.access(id);
@@ -33,6 +33,7 @@ export function createLearningApplication(path, {
     } });
     const audience = createAudience(store, { family, authorize: support.authorized, enabled });
     const onPurchase = (id, member, firstPurchase) => {
+      if (firstPurchase) family.initializeChoice(member);
       audience.cancelCampaign(id);
       outbox.enqueue({ key: `payment-open:${member.order_id}`, recipient: id, kind: "payment", data: { order_id: member.order_id } });
       if (firstPurchase && ["athlete", "shared"].includes(family.access(id)?.role)) {
@@ -46,7 +47,7 @@ export function createLearningApplication(path, {
     }) : undefined;
     const dialog = createLearningDialog(store, {
       botId, media, handlers: [support.handle, family.handle, profiles.handle, blocks.handle, reminders.handle, audience.handle],
-      onPurchase, simulatedPayment, onPaymentRequest: (id, orderId, role, contact) => payments?.reserve(id, orderId, role, contact),
+      onPurchase, onFreePurchase: (id, orderId, role) => { const member=grants.redeemPromotion(id,orderId,role); family.initializeChoice(member); audience.cancelCampaign(id); return member; }, simulatedPayment, onPaymentRequest: (id, orderId, role, contact) => payments?.reserve(id, orderId, role, contact),
       needsPaymentContact: orderId => payment?.fiscalProfile === "service_full_no_vat" && !store.one("SELECT 1 FROM learning_provider_invoices WHERE order_id=?", orderId), isFamilyGuest: family.hasInviteHistory, marketingEnabled: enabled, externalPayments: Boolean(payments), liveTestPayment: ["paykeeper-live-test", "paykeeper-live"].includes(payment?.mode),
       access: family.access,
     });
@@ -120,13 +121,13 @@ export function createLearningApplication(path, {
             if (job.kind === "grant-open") {
               const access = family.access(job.recipient);
               if (!access || access.id !== job.data.enrollment_id || !family.activeEnrollment(access.id) || !store.one("SELECT 1 FROM learning_grant_audit WHERE id=? AND operation IN ('grant','promotion') AND enrollment_id=? AND target_id=? AND NOT EXISTS (SELECT 1 FROM learning_grant_audit later WHERE later.enrollment_id=learning_grant_audit.enrollment_id AND later.operation='revoke' AND later.rowid>learning_grant_audit.rowid)", job.data.audit_id, access.id, job.recipient)) return;
-              return { text: "🎉 Доступ к курсу открыт.", reply_markup: username && { inline_keyboard: [[{ text: "Открыть курс", url: "https://t.me/" + username + "?start=go_course" }]] } };
+              return { text: "🎉 Доступ к курсу открыт." + (enabled ? "\n\nУчебные уведомления включены по умолчанию. Их можно настроить или выключить в настройках." : ""), reply_markup: username && { inline_keyboard: [[{ text: "Открыть курс", url: "https://t.me/" + username + "?start=go_course" }]] } };
             }
             if (job.kind === "payment") {
               const order = store.one("SELECT * FROM orders WHERE id=? AND buyer_id=? AND status='paid'", job.data.order_id, job.recipient);
               const access = family.access(job.recipient);
               if (!order || !access || access.order_id !== order.id || access.role === "locked") return;
-              return { text: (simulatedPayment ? "Тестовая оплата: списания не было. Доступ к курсу открыт." : "Доступ к курсу открыт") + (["athlete", "shared"].includes(access.role) ? "\n\nЕсли хотите настроить позже, откройте «Настройки» → «Расписание тренировок»." : ""), reply_markup: username && { inline_keyboard: [
+              return { text: (simulatedPayment ? "Тестовая оплата: списания не было. Доступ к курсу открыт." : "Доступ к курсу открыт") + (enabled ? "\n\nУчебные уведомления включены по умолчанию. Их можно настроить или выключить в настройках." : "") + (["athlete", "shared"].includes(access.role) ? "\n\nЕсли хотите настроить позже, откройте «Настройки» → «Расписание тренировок»." : ""), reply_markup: username && { inline_keyboard: [
                 [{ text: "Открыть курс", url: "https://t.me/" + username + "?start=go_course" }],
                 ...(["athlete", "shared"].includes(access.role) ? [[{ text: "📅 Настроить тренировки", url: "https://t.me/" + username + "?start=go_training" }]] : []),
               ] } };

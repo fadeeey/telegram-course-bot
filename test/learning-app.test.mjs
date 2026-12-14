@@ -93,6 +93,7 @@ test("совместный сценарий от регистрации и ск�
   const pickParent = invoice.reply_markup.inline_keyboard.flat().find(({ callback_data }) => callback_data.endsWith(":parent"));
   const ready = flow(10, pickParent.callback_data);
   flow(10, ready.reply_markup.inline_keyboard[0][0].callback_data);
+  flow(10, "family-choose:shared");
   flow(10, "profile:name");
   flow(10, "input", "Саша");
   assert.match(flow(10, "block:lesson-6").text, /Закрыт|закрыт/);
@@ -148,7 +149,7 @@ test("спортсмен покупает себе и подключает ро�
   const confirm = flow(41, role.callback_data);
   assert.match(confirm.text, /Роль вашего аккаунта: Спортсмен/);
   const paid = flow(41, buttons(confirm)[0].callback_data);
-  assert.ok(buttons(paid).some(({ text }) => text === "Пригласить родителя"));
+  assert.ok(buttons(paid).some(({ callback_data }) => callback_data === "family:purchase"));
   assert.equal(app.family.access(41).role, "athlete");
   assert.equal(store.account(41).audience, "athlete");
   assert.ok(!buttons(flow(41, "start")).some(({ callback_data }) => callback_data === "buy"));

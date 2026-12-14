@@ -3,7 +3,7 @@ const courseMachine = machines.find(machine => machine.id === 'course');
 import { button, course, help, menu, migrate, requireThat, rules as rulesButton, screen } from './ui.mjs';
 import { showDate, showRemaining } from './time.mjs';
 
-export function createBlocks(store, { access, media = new Map(), profile = () => undefined, enqueue = () => {} }) {
+export function createBlocks(store, { remindersEnabled = false, access, media = new Map(), profile = () => undefined, enqueue = () => {} }) {
   const { one, run, tx, now } = store;
   const catalogFor = (member) => store.curriculum(member.id).lessons;
   migrate(store, 'blocks-1', `CREATE TABLE block_progress(
@@ -120,7 +120,7 @@ export function createBlocks(store, { access, media = new Map(), profile = () =>
       const statuses={done:'выполнено',later:'позже',partial:'частично',difficulty:'есть сложность'};
       const assignmentSummary=a.role==='parent'?'\n\nЗадания:\n'+state.steps.map((step,i)=>`${i+1}. ${step.title}: ${statuses[step.homework_status]??'не отмечено'}`).join('\n'):'';
       const parentSummary=(current?`\nТекущий блок: ${state.steps.indexOf(current)+1}. ${current.title}.`:'\nКурс завершён. Все материалы остаются доступны.');
-      return screen(`Главная\n\nЗавершено блоков: ${state.completed} из ${lessons.length}.`+parentSummary+remaining+assignmentSummary+(a.role==='parent'?'\nУ спортсмена общий профиль и прогресс.':''),...rows,...(rows.some(row=>row.some(b=>b.callback_data==='blocks'))?[]:[[button('📚 Блоки курса','blocks')]]),[button('⚙️ Настройки','settings'),help]);
+      return screen(`Главная\n\nЗавершено блоков: ${state.completed} из ${lessons.length}.`+parentSummary+remaining+assignmentSummary+(a.role==='parent'?'\nУ спортсмена общий профиль и прогресс.':'')+(remindersEnabled && a.role==='athlete' && !a.reviewed?'\n\nУчебные уведомления включены по умолчанию. Их можно настроить или выключить в настройках.':''),...rows,...(rows.some(row=>row.some(b=>b.callback_data==='blocks'))?[]:[[button('📚 Блоки курса','blocks')]]),[button('⚙️ Настройки','settings'),help]);
     }
     if(action==='blocks'){const memberView=member(id);return screen('Блоки курса',...overview(id).steps.map(s=>[button(`${s.state==='locked'&&memberView.role!=='parent'?'🔒 ':s.state==='completed'?'✓ ':''}${s.title}`,`block:${s.id}`)]),[button('← Назад','course')],[help]);}
     const [op,bid,status]=action.split(':');if(!['block','video','watch','homework','hw','finish','notes'].includes(op))return;
