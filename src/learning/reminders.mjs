@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { createParentNotifications } from "./parent-notifications.mjs";
 import { addDays, day, instant, local, minute, parseTime, showTime } from "./time.mjs";
 import { buy, button, course, help, menu, migrate, requireThat, screen } from "./ui.mjs";
 
@@ -28,6 +29,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
     ) STRICT;
   `);
   migrate(store, "habits-explicit-restart-1", `UPDATE habits SET state='legacy' WHERE state='active';`);
+  migrate(store, "habits-preserve-active-1", `UPDATE habits SET state='active' WHERE state='legacy';`);
   const { config } = store;
   const catalogFor = (enrollment) => Object.fromEntries(store.curriculum(enrollment).lessons.map((lesson) => [lesson.id, lesson]));
   const currentHabits = Object.fromEntries(config.lessons.filter(lesson => lesson.habit).map(lesson => [lesson.id, lesson]));
@@ -103,6 +105,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
     if (start > end && here.clock < end) return instant(here.date, end, zone);
     return now;
   }
+  const parentNotices = createParentNotifications(store, {family, profiles, outbox, quietUntil, username});
   function homeworkHandled(enrollment, block, except = "") {
     return Boolean(store.one(`SELECT 1 FROM outbox WHERE kind='homework' AND status IN ('sent','uncertain','leased')
       AND key<>? AND json_extract(data,'$.enrollment_id')=? AND json_extract(data,'$.block')=? LIMIT 1`, except, enrollment, block));
@@ -165,6 +168,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
   }
   function plan() {
     if (!enabled) return;
+    parentNotices.plan();
     for (const { account_id: id } of store.all("SELECT a.id AS account_id FROM accounts a LEFT JOIN notification_preferences p ON p.account_id=a.id WHERE COALESCE(p.enabled,1)=1 AND COALESCE(p.muted_until,0)<=?", store.now())) {
       const access = family.access(id);
       if (["athlete", "shared"].includes(access?.role) && !outbox.blocked(id) && !outbox.suppressed(id)) plansFor(id, access);
@@ -182,6 +186,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
   function preparation(job) {
     const { kind, data, recipient } = job;
     const now = store.now();
+    if (kind === "parent-report") return enabled ? parentNotices.preparation(job) : undefined;
     if (kind === "block-open") {
       const enrollment = family.activeEnrollment(data.enrollment_id);
       if (!enrollment) return;
@@ -269,6 +274,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
     const ownsParentOrder = store.one("SELECT id FROM orders WHERE buyer_id=? AND buyer_role='parent' LIMIT 1", id);
     return screen("Настройки", [button("Как обращаться к вам", "account-name")], ["athlete", "shared"].includes(access?.role) && [profileButton, trainingButton],
       ["athlete", "shared"].includes(access?.role) && [prefsButton, habitButton],
+      access?.role === "parent" && [button("🔔 Уведомления родителю", "parent-notifications")],
       !access && user?.audience === "athlete" && store.purchaseEligibility(id) === "available" && [buy],
       !access && user?.audience === "adult" && (enabled || user.marketing) && [button(user.marketing ? "Отключить напоминания о курсе" : "Напомнить о курсе", user.marketing ? "marketing:off" : "marketing:ask")],
       ownsParentOrder && [button("Мой заказ", "my-order")],
@@ -311,6 +317,8 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
     habit.state !== "ended" && [button("Завершить отслеживание", "habit:end:" + habit.id, "danger")], [habitButton, course]);
   }
   function handle({ id, action, input, form, begin, clear }) {
+    const parentView = parentNotices.handle({id, action, input, form, begin, clear});
+    if (parentView) return parentView;
     if (action === "telegram:block" || action === "telegram:unblock") {
       outbox.updateBlocked(id, action === "telegram:block");
       if (action === "telegram:block") store.run("UPDATE accounts SET marketing=0 WHERE id=?", id);
