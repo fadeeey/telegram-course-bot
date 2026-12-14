@@ -56,7 +56,7 @@ for (const [name, beforeBuy, expected] of routes) {
     const person = visitor(10);
     for (const route of beforeBuy) person.press(route);
     const box = person.buttons().find((item) => item.callback_data === "buy");
-    assert.equal(box.text, "Купить курс");
+    assert.equal(box.text, "🛒 Купить курс");
     assert.equal(box.style, "primary");
     assert.equal(person.buttons().find((item) => item.callback_data === "demo")?.style, undefined);
     person.press("buy");
@@ -73,7 +73,9 @@ for (const [name, beforeBuy, expected] of routes) {
     const pay = person.press("pay-parent:*");
     assert.equal(person.actions, expected);
     assert.equal(app.store.account(person.id).audience, "adult");
-    assert.match(person.page.text, /Что дальше\?/);
+    assert.match(person.page.text, /Выберите, как проходить курс/);
+    assert.ok(person.buttons().some(b => b.callback_data === "family-choose:invite"));
+    person.press("family-choose:shared");
     app.handle(person.id, pay);
     person.command("start");
     assert.ok(!person.buttons().some((button) => button.callback_data === "buy"));
@@ -106,7 +108,7 @@ test("возврат к счёту и опечатка в промокоде с�
   person.press("checkout");
   const original = app.store.pendingOrder(person.id);
   person.command("start");
-  assert.ok(person.buttons().some((button) => button.text === "Купить курс"));
+  assert.ok(person.buttons().some((button) => button.text === "🛒 Купить курс"));
   person.press("buy");
   assert.equal(app.store.pendingOrder(person.id).id, original.id);
   assert.ok(!person.buttons().some((item) => item.callback_data === "promo"));
@@ -178,7 +180,7 @@ test("покупка доступна до подтверждения семей
   app.handle(person.id, "athlete");
   for (const action of ["start", "about", "demo_done", "settings"]) {
     person.command(action);
-    assert.ok(person.buttons().some((button) => button.text === "Купить курс" && button.style === "primary"));
+    assert.ok(person.buttons().some((button) => button.text === "🛒 Купить курс" && button.style === "primary"));
   }
   person.press("buy");
   person.press("payment-options");

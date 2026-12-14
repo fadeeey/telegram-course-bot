@@ -26,7 +26,7 @@ test('session uses real course handlers, exact 168 hour opening and uncertain de
   const duplicate=s.dispatch({accountId:1,action:'finish:lesson-1'});
   assert.deepEqual(duplicate.trace.transitions,[]);
   const pause=act('course');
-  assert.ok(pause.reply_markup.inline_keyboard.flat().some(b=>b.text==='Блоки курса' && b.callback_data==='blocks'));
+  assert.ok(pause.reply_markup.inline_keyboard.flat().some(b=>b.text==='📚 Блоки курса' && b.callback_data==='blocks'));
   const delay=168*60*60*1000; s.advance(delay-1);
   assert.equal(s.inspect(1).course.status,'pause');
   s.advance(1); assert.equal(s.inspect(1).course.status,'active');

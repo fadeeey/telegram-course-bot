@@ -262,12 +262,13 @@ function connectParent({family}) {
 test('parent receives combined weekly and inactivity report without personal content', async t => {
   const ctx=setup(t),{store,reminders,blocks,sent,send,advance}=ctx;
   connectParent(ctx); reminders.plan();
+  store.event('private_answer',2,{text:'секретный личный ответ'});
   const settings=reminders.handle({id:1,action:'parent-notifications'});
   assert.equal(settings.reply_markup.inline_keyboard.flat().filter(x=>x.callback_data.startsWith('parent-pref:type:')).length,5);
   advance(7*day); blocks.handle({id:1,action:'course'}); reminders.plan(); await send();
   const parent=sent.filter(x=>x.chat_id===1);
   assert.equal(parent.length,1); assert.match(parent[0].text,/7 дней/); assert.match(parent[0].text,/Еженедельный отчёт/);
-  assert.doesNotMatch(parent[0].text,/Выбрать одну посильную задачу/);
+  assert.doesNotMatch(parent[0].text,/Выбрать одну посильную задачу|секретный личный ответ/);
   reminders.plan(); await send(); assert.equal(sent.filter(x=>x.chat_id===1).length,1);
   assert.equal(store.one("SELECT count(*) n FROM outbox WHERE kind='parent-report' AND status='sent'").n,1);
 });
