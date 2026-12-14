@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { openLearningStore } from "./store.mjs";
 import { createLearningDialog } from "./dialog.mjs";
+import { createGrants } from "./grants.mjs";
 import { createFamily } from "./family.mjs";
 import { createProfiles } from "./profile.mjs";
 import { createBlocks } from "./blocks.mjs";
@@ -13,13 +14,14 @@ import { screen, button, menu, course } from "./ui.mjs";
 import { day } from "./time.mjs";
 
 export function createLearningApplication(path, {
-  secret, botId, username, media, adminIds = new Set(), enabled = false, now, config, payment, excludedRecipient, simulatedPayment = false,
+  secret, botId, username, media, adminIds = new Set(), ownerIds = new Set(), enabled = false, now, config, payment, excludedRecipient, simulatedPayment = false,
 } = {}) {
   const store = openLearningStore(path, { secret, now, config });
   try {
     let support;
     const outbox = createOutbox(store, { authorizeReconciliation: id => support?.authorized(id, "orders") === true, excludedRecipient });
     const family = createFamily(store, { username, authorizeRepair: (id) => support?.authorized(id, "orders") });
+    const grants = createGrants(store, { family, outbox, authorize: id => ownerIds.has(id) });
     const profiles = createProfiles(store, family.access);
     const blocks = createBlocks(store, { access: family.access, media, profile: profiles.profile, enqueue: outbox.enqueue });
     const reminders = createReminders(store, { family, profiles, blocks, outbox, enabled, username });
@@ -115,6 +117,11 @@ export function createLearningApplication(path, {
               if (!invoice) return;
               return { text: "Счёт готов. После оплаты бот откроет курс.", reply_markup: { inline_keyboard: [[{ text: "Перейти к оплате", url: invoice.url }], [button("Статус счёта", "provider-" + invoice.buyer_role + ":" + invoice.order_id)]] } };
             }
+            if (job.kind === "grant-open") {
+              const access = family.access(job.recipient);
+              if (!access || access.id !== job.data.enrollment_id || !family.activeEnrollment(access.id) || !store.one("SELECT 1 FROM learning_grant_audit WHERE id=? AND operation='grant' AND enrollment_id=? AND target_id=? AND NOT EXISTS (SELECT 1 FROM learning_grant_audit later WHERE later.enrollment_id=learning_grant_audit.enrollment_id AND later.operation='revoke' AND later.rowid>learning_grant_audit.rowid)", job.data.audit_id, access.id, job.recipient)) return;
+              return { text: "🎉 Доступ к курсу открыт.", reply_markup: username && { inline_keyboard: [[{ text: "Открыть курс", url: "https://t.me/" + username + "?start=go_course" }]] } };
+            }
             if (job.kind === "payment") {
               const order = store.one("SELECT * FROM orders WHERE id=? AND buyer_id=? AND status='paid'", job.data.order_id, job.recipient);
               const access = family.access(job.recipient);
@@ -155,7 +162,7 @@ export function createLearningApplication(path, {
       tick(); paymentTick();
       return async () => { stopped = true; wakePayment = () => {}; clearInterval(timer); await Promise.all([running, paymentRunning]); };
     }
-    return { handle, payments, startWorker, prepareNotice, isInvoiceNotice, store, family, profiles, blocks, outbox, reminders, support, audience, close: store.close };
+    return { handle, payments, startWorker, prepareNotice, isInvoiceNotice, store, family, grants, profiles, blocks, outbox, reminders, support, audience, close: store.close };
   } catch (error) {
     store.close();
     throw error;

@@ -77,11 +77,11 @@ export function openLearningStore(path, { now = Date.now, secret, config = {} } 
   const hash = value => createHmac('sha256', secret).update(String(value).trim().toUpperCase()).digest('hex');
   const event = (type, accountId = null, data = {}, dedupeKey = null) => run('INSERT OR IGNORE INTO events VALUES(?,?,?,?,?,?,?)', randomUUID(), type, accountId, now(), config.environment, JSON.stringify(data), dedupeKey);
   const account = id => one('SELECT * FROM accounts WHERE id=?', id);
-  const joined = id => one("SELECT e.id FROM enrollments e JOIN orders o ON o.id=e.order_id WHERE o.status='paid' AND e.buyer_id<>? AND (e.athlete_id=? OR e.parent_id=?)", id, id, id);
+  const joined = id => one("SELECT e.id FROM enrollments e JOIN orders o ON o.id=e.order_id WHERE o.status IN ('paid','granted') AND e.buyer_id<>? AND (e.athlete_id=? OR e.parent_id=?)", id, id, id);
   const purchaseEligibility = id => {
     return rules.find(rule => rule.id === 'purchase-eligibility').evaluate({
       deleted: account(id)?.deleted_at != null, family: Boolean(joined(id)),
-      owned: Boolean(one("SELECT id FROM orders WHERE buyer_id=? AND status='paid'", id)),
+      owned: Boolean(one("SELECT id FROM orders WHERE buyer_id=? AND status IN ('paid','granted')", id)),
     });
   };
   const validBuyerRole = (role) => role === "parent" || role === "athlete";
@@ -151,6 +151,7 @@ export function openLearningStore(path, { now = Date.now, secret, config = {} } 
         if (order) transitionOrder(order, 'cancelled');
         return one('SELECT * FROM orders WHERE id=? AND buyer_id=?', cancel, buyerId);
       }
+      if (one("SELECT 1 FROM orders WHERE buyer_id=? AND status='granted'", buyerId)) fail('course_already_open');
       const current = one("SELECT * FROM orders WHERE buyer_id=? AND status IN ('pending','paid')", buyerId);
       if (replace) {
         if (current?.id !== replace || current.status !== 'pending') fail('stale_offer');
