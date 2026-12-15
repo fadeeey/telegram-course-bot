@@ -123,10 +123,11 @@ test('parent home renders progress and provides all six videos and assignments w
   assert.doesNotMatch(JSON.stringify(list),/🔒|закрыт/);
   for(let i=1;i<=6;i++){
     const card=b.handle({id:1,action:`block:lesson-${i}`});
+    assert.equal(card.text.split('\n')[0], `${['🎯','🌬️','👀','⛷️','🔄','🤝'][i-1]} Блок ${i} · ${s.config.lessons[i-1].topic}`);
     assert.ok(buttons(card).some(x=>x.callback_data===`video:lesson-${i}`));
     assert.ok(buttons(card).some(x=>x.callback_data===`homework:lesson-${i}`));
-    assert.ok(b.handle({id:1,action:`video:lesson-${i}`}).clip);
-    assert.match(b.handle({id:1,action:`homework:lesson-${i}`}).text,/домашнее задание/);
+    const video=b.handle({id:1,action:`video:lesson-${i}`}); assert.ok(video.clip); assert.match(video.text,/^🎬 Блок/);
+    const task=b.handle({id:1,action:`homework:lesson-${i}`}); assert.match(task.text,/^📝 Блок/); assert.ok(task.text.includes(s.config.lessons[i-1].practice));
   }
   assert.deepEqual(s.all('SELECT * FROM block_progress'),before);s.close();
 });

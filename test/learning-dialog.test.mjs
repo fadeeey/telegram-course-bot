@@ -36,3 +36,13 @@ test('input outside a form and repeated input do not replace the menu',()=>{
     assert.match(app.handle(55,'input','неверный код',{updateId:703}).text,/промокод/i);
   }finally{app.close();}
 });
+
+test('welcome and free lesson use emoji without changing menu actions',()=>{
+  const app=createLearningApplication(':memory:',{secret:'emoji',media:new Map([['lesson-1',{}]])});try{
+    const welcome=app.handle(7,'start');assert.match(welcome.text,/📚 Я создала курс/);assert.match(welcome.text,/👋 Как тебя зовут/);
+    const home=app.handle(7,'input','/skip');assert.match(home.text,/⛷️ «Психология в горных лыжах»/);
+    assert.ok(home.reply_markup.inline_keyboard.flat().some(b=>b.text==='Смотреть бесплатный урок'&&b.callback_data==='demo'));
+    const video=app.handle(7,'demo');assert.match(video.text,/^🎬 Бесплатный урок · Блок 1/);
+    assert.deepEqual(video.reply_markup.inline_keyboard.flat().map(b=>b.callback_data),['demo_done','start']);
+  }finally{app.close();}
+});
