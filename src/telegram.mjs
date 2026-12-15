@@ -36,6 +36,22 @@ const screens = {
   demo_done: { text: "Демоурок завершён. Можно открыть «Мой курс» или вернуться к меню.", reply_markup: afterDemo },
 };
 
+// Use the existing protected runtime log, and never write message contents or identities.
+export function ownerScreenDiagnostics(call, ownerIds, log = console.log, now = () => new Date()) {
+  return async (method, params, timeout) => {
+    const result = await call(method, params, timeout);
+    if (!['sendMessage', 'editMessageText'].includes(method) || !params || params instanceof FormData ||
+        !Number.isSafeInteger(params.chat_id) || !ownerIds.has(params.chat_id) ||
+        result?.chat?.type !== 'private' || result.chat.id !== params.chat_id ||
+        !Number.isSafeInteger(result.message_id) || result.message_id <= 0) return result;
+    const body = typeof params.text === 'string' ? params.text :
+      Array.isArray(params.rich_message?.blocks) ? params.rich_message.blocks.map(block => typeof block?.text === 'string' ? block.text : '').join('') : '';
+    try { log(JSON.stringify({ event: 'owner_text_screen', time: now().toISOString(), message_id: result.message_id,
+      source: method === 'sendMessage' ? 'send' : 'edit', generic_menu: body.includes('Выберите действие в меню.') })); } catch { /* Diagnostics must not affect delivery. */ }
+    return result;
+  };
+}
+
 class TelegramError extends Error {
   constructor(status, retryAfter, description) {
     super(status ? "Telegram API: HTTP " + status : "Запрос к Telegram не завершился.");
@@ -529,12 +545,12 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
   let learningApp;
   let paymentServer, closePaymentServer;
   let stopWorker;
-  let demoApp, demoNavigation, stopDemoWorker, health, updateQueue;
+  let demoApp, demoNavigation, stopDemoWorker, health, updateQueue, ownerIds = new Set();
   try {
     if (learning) {
       const { createLearningApplication } = await import("./learning/app.mjs");
       const adminIds = new Set((process.env.LEARNING_ADMIN_IDS || "").split(",").map((value) => Number(value.trim())).filter((id) => Number.isSafeInteger(id) && id > 0));
-      const ownerIds = learningOwnerIds(process.env.LEARNING_OWNER_IDS);
+      ownerIds = learningOwnerIds(process.env.LEARNING_OWNER_IDS);
       const notifications = learningNotificationSettings(process.env.LEARNING_REMINDERS);
       const secret = process.env.LEARNING_SECRET;
       if (!/^[a-f0-9]{64}$/i.test(secret ?? "")) throw new Error("Нужны 32 случайных байта в hex в LEARNING_SECRET.");
@@ -601,11 +617,12 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
         return { text: "Сервис курса временно недоступен. Попробуйте открыть «Мой курс» чуть позже.", reply_markup: goBack };
       }
     } : courseStore && telegramCourse(courseStore, bot.username, author, { release: preview, media, price: coursePrice });
-    const restrictedCall = liveTest ? (method, params, timeout) => {
+    const allowedCall = liveTest ? (method, params, timeout) => {
       const recipient = params instanceof FormData ? params.get("chat_id") : params?.chat_id;
       if (recipient != null && String(recipient) !== String(liveTest.id)) throw new Error("Реальная оплата ограничена одним чатом.");
       return call(method, params, timeout);
     } : call;
+    const restrictedCall = learning ? ownerScreenDiagnostics(allowedCall, ownerIds) : allowedCall;
     const handle = telegramDialog(restrictedCall, bot.username, new Blob([payload], { type: "video/mp4" }), navigation, { courseFlow, paidDemo, media, release, localApi, learning, retireTemporary: learningApp?.outbox.retireTemporary, isInvoiceNotice: learningApp?.isInvoiceNotice, isPaymentCheck: learningApp?.isPaymentCheck, checkPayment: learningApp?.checkPayment });
     const demoCall = (method, params, timeout) => {
       const recipient = params instanceof FormData ? params.get("chat_id") : params?.chat_id;
