@@ -315,7 +315,9 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
             let visible;
             let delivered = true;
             try {
-              visible = await showVideo(chat, query.message, content);
+              const existingMedia = query.message.video || query.message.document;
+              visible = await showVideo(chat, learning && !existingMedia ? null : query.message, content);
+
             } catch (error) {
               if (!release || ![0, 400, 413].includes(error.status) || error.notModified) throw error;
               delivered = false;
@@ -323,11 +325,14 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
                 reply_markup: { inline_keyboard: [[{ text: "Попробовать снова", callback_data: query.data }], ...goBack.inline_keyboard] } });
             }
             if (delivered && (content.restricted || content.clip === "paid") && visible?.has_protected_content !== true) {
-              await retire(chat, query.message.message_id, true);
+              await retire(chat, visible?.message_id ?? query.message.message_id, true);
               navigation.delete(chat);
               const text = "Telegram не подтвердил защиту материала. Откройте курс, чтобы повторить.";
               if (acknowledged) await sendText(chat, { text, reply_markup: goBack });
               else answer.text = release ? text : "Telegram не подтвердил защиту видео. Откройте /course, чтобы повторить.";
+            } else if (delivered && learning && !(query.message.video || query.message.document)) {
+              await activate(chat, visible);
+              if (visible?.message_id > 0) navigation.markClip?.(chat, visible.message_id, content.restricted || content.clip === "paid" ? "paid" : "demo");
             }
           } else if (content?.entities && (query.message.rich_message || query.message.video || query.message.document)) {
             await sendText(chat, content);

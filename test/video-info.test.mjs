@@ -52,7 +52,7 @@ test("загрузка и повтор по file_id передают портр�
   }, "FixtureBot", new Blob(), navigation, { release: true, learning: true, media,
     courseFlow: () => ({ text: "Видео", clip: "lesson-1", restricted: true }) });
   const update = { callback_query: { id: "x", from: { id: 42 }, data: "video:lesson-1",
-    message: { chat: { type: "private", id: 42 }, message_id: 11, has_protected_content: true } } };
+    message: { chat: { type: "private", id: 42 }, message_id: 11, video: { file_id: "old" }, has_protected_content: true } } };
   await handle(update);
   await handle(update);
   assert.equal(requests[0].media, "attach://lesson-1");
