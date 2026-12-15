@@ -1,3 +1,4 @@
+import {buttonLabel} from "../src/learning/ui.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createLearningApplication } from "../src/learning/app.mjs";
@@ -21,7 +22,7 @@ test("помощь после неверного промокода закрыв
   assert.match(flow(71, "input", "неверный").text, /Промокод/);
   const attempts = store.one("SELECT count FROM promo_attempts WHERE buyer_id=?", 71).count;
   flow(71, "help");
-  assert.match(flow(71, "input", "Нужна помощь").text, /Выберите действие/);
+  assert.equal(flow(71, "input", "Нужна помощь"), undefined);
   assert.equal(store.one("SELECT count FROM promo_attempts WHERE buyer_id=?", 71).count, attempts);
   flow(71, "support-ask");
   assert.match(flow(71, "input", "Нужна помощь").text, /Нужна помощь/);
@@ -42,7 +43,7 @@ test("помощь из задания возвращает к нему и за�
   const second = flow(72, buttons(assignment).find(b => b.callback_data.startsWith("support-homework:")).callback_data);
   const category = buttons(second).find(b => b.callback_data.startsWith("support-ask:"));
   const message = flow(72, category.callback_data);
-  const cancel = buttons(message).find(b => b.text === "Назад");
+  const cancel = buttons(message).find(b => b.text === "🔙 Назад");
   assert.match(flow(72, cancel.callback_data).text, /Поддержка поможет/);
   assert.match(flow(72, buttons(second).find(b=>b.callback_data.startsWith("support-back:")).callback_data).text, /домашнее задание/);
   flow(72, "profile:name");
@@ -71,7 +72,7 @@ test("старый маршрут срочной помощи возвращае
   const current=flow(73,old); assert.match(current.text,/Поддержка поможет/);
   assert.ok(buttons(current).some(b=>b.callback_data===back.callback_data));
   const ask=buttons(current).find(b=>b.callback_data.startsWith("support-ask:"));
-  const form=flow(73,ask.callback_data); assert.match(flow(73,buttons(form).find(b=>b.text==="Назад").callback_data).text,/Поддержка поможет/);
+  const form=flow(73,ask.callback_data); assert.match(flow(73,buttons(form).find(b=>b.text==="🔙 Назад").callback_data).text,/Поддержка поможет/);
   flow(73,"profile:name"); assert.match(flow(73,old).text,/устарел/);
   assert.equal(store.one("SELECT kind FROM learning_forms WHERE account_id=?",73).kind,"profile:name");
   const next=flow(73,"support-homework:lesson-1"); const token=buttons(next).find(b=>b.callback_data.startsWith("support-back:")).callback_data.split(":")[1];
@@ -139,8 +140,8 @@ test("спортсмен покупает себе и подключает ро�
   const roles = flow(41, "checkout");
   assert.match(roles.text, /Для кого вы покупаете курс/);
   const [parent, role] = buttons(roles);
-  assert.equal(parent.text, "Я родитель, покупаю ребёнку");
-  assert.equal(role.text, "Я спортсмен, покупаю себе");
+  assert.equal(parent.text, "👤 Я родитель, покупаю ребёнку");
+  assert.equal(role.text, "🏃 Я спортсмен, покупаю себе");
   assert.equal(role.style, undefined);
   const order = store.pendingOrder(41);
   assert.match(flow(41, "pay-athlete:" + order.id).text, /Выберите/);
@@ -272,7 +273,7 @@ test("длинные обращения читаются постранично,
 });
 
 test("вложенные настройки и форма поддержки возвращаются без изменений данных", (t) => {
-  const {app}=setup(t), flow=app.handle, buttons=p=>p.reply_markup.inline_keyboard.flat(), back=p=>buttons(p).find(b=>b.text==='Назад');
+  const {app}=setup(t), flow=app.handle, buttons=p=>p.reply_markup.inline_keyboard.flat(), back=p=>buttons(p).find(b=>b.text==='🔙 Назад');
   flow(88,'start');storePay();
   function storePay(){app.store.pay(88,app.store.checkout(88,{buyerRole:'athlete'}).id);}
   for(const action of ['profile','training','preferences','family']) {
@@ -290,7 +291,7 @@ test("вложенные настройки и форма поддержки в�
 });
 
 test('история и данные из поддержки задания возвращают контекст и отклоняют старые кнопки', t => {
-  const {app}=setup(t), {handle:flow,store}=app, flat=p=>p.reply_markup.inline_keyboard.flat(), press=(p,label)=>flow(91,flat(p).find(b=>b.text===label).callback_data);
+  const {app}=setup(t), {handle:flow,store}=app, flat=p=>p.reply_markup.inline_keyboard.flat(), press=(p,label)=>flow(91,flat(p).find(b=>b.text===buttonLabel(label)).callback_data);
   flow(91,'start'); const enrollment=store.pay(91,store.checkout(91,{buyerRole:'athlete'}).id);
   flow(91,'video:lesson-1');flow(91,'rules-accept');flow(91,'watch:lesson-1');
   const ticket=app.support.create(91,'general','Первое сообщение');app.support.followup(91,ticket.id,'Второе сообщение');
@@ -304,10 +305,10 @@ test('история и данные из поддержки задания во
   assert.match(press(confirm,'Назад').text,/Можно зарегистрировать/);
   assert.equal(store.one('SELECT count(*) n FROM deletion_requests').n,0);
   const helpAgain=press(privacy,'Назад');assert.match(press(helpAgain,'Назад').text,/домашнее задание/);
-  const again=flow(91,'support-homework:lesson-1'), old=flat(again).find(b=>b.text==='Мои обращения').callback_data;
-  flow(91,'profile:name');assert.match(flow(91,old).text,/устарел/);assert.match(flow(91,flat(confirm).find(b=>b.text==='Подтвердить запрос').callback_data).text,/устарел/);assert.equal(store.one('SELECT count(*) n FROM deletion_requests').n,0);
+  const again=flow(91,'support-homework:lesson-1'), old=flat(again).find(b=>b.text==='💬 Мои обращения').callback_data;
+  flow(91,'profile:name');assert.match(flow(91,old).text,/устарел/);assert.match(flow(91,flat(confirm).find(b=>b.text==='✅ Подтвердить запрос').callback_data).text,/устарел/);assert.equal(store.one('SELECT count(*) n FROM deletion_requests').n,0);
   assert.equal(store.one('SELECT kind FROM learning_forms WHERE account_id=?',91).kind,'profile:name');
-  const fresh=flow(91,'support-homework:lesson-1'), revoked=flat(fresh).find(b=>b.text==='Данные и удаление').callback_data;
+  const fresh=flow(91,'support-homework:lesson-1'), revoked=flat(fresh).find(b=>b.text==='🗑️ Данные и удаление').callback_data;
   store.run("UPDATE orders SET status='refunded' WHERE id=?",enrollment.order_id);
   assert.doesNotMatch(flow(91,revoked).text,/Можно зарегистрировать/);
   for(const p of [help,list,card,previous,listBack,helpBack,privacy,confirm,helpAgain]) for(const b of flat(p))assert.ok(Buffer.byteLength(b.callback_data)<=64);
@@ -318,7 +319,7 @@ test('карточка тренировки возвращает исходну�
   flow(92,'start');store.pay(92,store.checkout(92,{buyerRole:'athlete'}).id);
   for(let i=0;i<11;i++)app.profiles.saveSlot(92,{weekday:1,start:600+i,end:null});
   const second=flow(92,'train:page:1'),item=flat(second).find(b=>b.callback_data.startsWith('train:item:'));
-  const card=flow(92,item.callback_data),back=flat(card).find(b=>b.text==='Назад');assert.equal(back.callback_data,'train:page:1:s');
+  const card=flow(92,item.callback_data),back=flat(card).find(b=>b.text==='🔙 Назад');assert.equal(back.callback_data,'train:page:1:s');
   assert.ok(flat(flow(92,back.callback_data)).some(b=>b.callback_data===item.callback_data));
   const slotId=item.callback_data.split(':')[2];app.profiles.removeSlot(92,slotId);
   const fallback=flow(92,back.callback_data);assert.match(fallback.text,/Расписание тренировок/);assert.equal(flat(fallback).filter(b=>b.callback_data.startsWith('train:item:')).length,10);assert.match(flow(92,item.callback_data).text,/Расписание тренировок/);
@@ -330,28 +331,28 @@ test('имя покупателя и имя спортсмена независ�
  assert.match(flow(id,'account-name').text,/Как обращаться к вам/);flow(id,'input','Анна');assert.equal(app.profiles.profile(member.id).name,null);
  assert.match(flow(id,'profile:name').text,/имя используется в напоминаниях/);flow(id,'input','Саша');
  flow(id,'account-name');flow(id,'input','Мария');assert.equal(app.profiles.profile(member.id).name,'Саша');
- const schedule=flow(id,'training:profile'),add=flat(schedule).find(b=>b.text==='Добавить тренировку');flow(id,add.callback_data);flow(id,'train:day:1');
- flow(id,'settings');assert.match(flow(id,'input','10:00').text,/Выберите действие/);assert.equal(app.profiles.slots(member.id).length,0);
+ const schedule=flow(id,'training:profile'),add=flat(schedule).find(b=>b.text==='📅 Добавить тренировку');flow(id,add.callback_data);flow(id,'train:day:1');
+ flow(id,'settings');assert.equal(flow(id,'input','10:00'),undefined);assert.equal(app.profiles.slots(member.id).length,0);
 });
 
 test('расписание из профиля сохраняет страницу и источник при добавлении и редактировании',t=>{
- const {app}=setup(t),flow=app.handle,flat=s=>s.reply_markup.inline_keyboard.flat(),back=s=>flat(s).find(b=>b.text==='Назад'),id=94;
+ const {app}=setup(t),flow=app.handle,flat=s=>s.reply_markup.inline_keyboard.flat(),back=s=>flat(s).find(b=>b.text==='🔙 Назад'),id=94;
  flow(id,'start');app.store.pay(id,app.store.checkout(id,{buyerRole:'athlete'}).id);for(let i=0;i<11;i++)app.profiles.saveSlot(id,{weekday:1,start:600+i,end:null});
- let page=flow(id,'training:profile');page=flow(id,flat(page).find(b=>b.text==='Следующая').callback_data);
- let form=flow(id,flat(page).find(b=>b.text==='Добавить тренировку').callback_data);page=flow(id,back(form).callback_data);
- assert.equal(back(page).callback_data,'profile');assert.ok(flat(page).some(b=>b.text==='Предыдущая'));
+ let page=flow(id,'training:profile');page=flow(id,flat(page).find(b=>b.text==='➡️ Следующая').callback_data);
+ let form=flow(id,flat(page).find(b=>b.text==='📅 Добавить тренировку').callback_data);page=flow(id,back(form).callback_data);
+ assert.equal(back(page).callback_data,'profile');assert.ok(flat(page).some(b=>b.text==='🔙 Предыдущая'));
  const card=flow(id,flat(page).find(b=>b.callback_data.startsWith('train:item:')).callback_data);
- form=flow(id,flat(card).find(b=>b.text==='Изменить').callback_data);const restored=flow(id,back(form).callback_data);
- page=flow(id,back(restored).callback_data);assert.equal(back(page).callback_data,'profile');assert.ok(flat(page).some(b=>b.text==='Предыдущая'));
+ form=flow(id,flat(card).find(b=>b.text==='⚙️ Изменить').callback_data);const restored=flow(id,back(form).callback_data);
+ page=flow(id,back(restored).callback_data);assert.equal(back(page).callback_data,'profile');assert.ok(flat(page).some(b=>b.text==='🔙 Предыдущая'));
 });
 
 test('ошибку и истечение семейного кода можно закрыть без отзыва ссылки и ввести свежий код',t=>{
  const {app,advance}=setup(t),flow=app.handle,flat=s=>s.reply_markup.inline_keyboard.flat(),id=95;
  flow(id,'start');app.store.pay(id,app.store.checkout(id,{buyerRole:'parent'}).id);flow(96,'start');
  const invite=app.family.createInvite(id),request=app.family.request(96,invite.token);flow(id,'family-code:'+invite.id);
- const invalid=flow(id,'input','not-a-code');assert.equal(flat(invalid).find(b=>b.text==='Назад').callback_data,'family');flow(id,'family');
+ const invalid=flow(id,'input','not-a-code');assert.equal(flat(invalid).find(b=>b.text==='🔙 Назад').callback_data,'family');flow(id,'family');
  assert.equal(app.store.one('SELECT kind FROM learning_forms WHERE account_id=?',id),undefined);assert.equal(app.store.one('SELECT status FROM family_invites WHERE id=?',invite.id).status,'open');
- advance(600000);flow(id,'family-code:'+invite.id);const expired=flow(id,'input',request.code);assert.match(expired.text,/Код истёк/);flow(id,flat(expired).find(b=>b.text==='Назад').callback_data);
+ advance(600000);flow(id,'family-code:'+invite.id);const expired=flow(id,'input',request.code);assert.match(expired.text,/Код истёк/);flow(id,flat(expired).find(b=>b.text==='🔙 Назад').callback_data);
  const fresh=app.family.reissue(96,request.id);flow(id,'family-code:'+invite.id);assert.match(flow(id,'input',fresh.code).text,/Подключить аккаунт/);
 });
 

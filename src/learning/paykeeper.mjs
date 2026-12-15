@@ -165,7 +165,7 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
       return true;
     });
   }
-  async function refresh(owner, orderId) {
+  async function refreshInvoice(owner, orderId) {
     const invoice = invoiceFor(orderId);
     if (!invoice || !eligible(invoice) || invoice.owner_id !== owner || !invoice.invoice) return;
     const snapshot = single(await client.invoice(invoice.invoice));
@@ -187,8 +187,27 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
     if (idPattern.test(snapshot.paymentid ?? '')) await verify(invoice, snapshot.paymentid, snapshot);
     else if (invoice.payment_id) await verify(invoice, invoice.payment_id);
   }
+  const inFlight = new Map(), requested = new Map();
+  function refresh(owner, orderId) {
+    if (inFlight.has(orderId)) return inFlight.get(orderId);
+    const task = refreshInvoice(owner, orderId).finally(() => inFlight.delete(orderId));
+    inFlight.set(orderId, task);
+    return task;
+  }
+  function requestCheck(owner, orderId, role) {
+    const now = store.now();
+    const invoice = store.one(`SELECT i.* FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id
+      WHERE i.order_id=? AND i.owner_id=? AND i.buyer_role=? AND i.invoice IS NOT NULL AND i.payment_id IS NULL
+        AND i.expires_at>? AND o.status='pending' AND o.expires_at>? AND o.buyer_id=i.owner_id
+        AND o.buyer_role=i.buyer_role AND o.amount=i.amount AND i.currency='RUB'`, orderId, owner, role, now, now);
+    if (!invoice || inFlight.has(orderId) || (requested.has(orderId) && now-requested.get(orderId)<15_000)) return;
+    for (const [key, at] of requested) if (now-at>=15_000) requested.delete(key);
+    requested.set(orderId, now);
+    store.run('UPDATE learning_provider_invoices SET next_check_at=? WHERE ref=?', now + 15_000, invoice.ref);
+    return refresh(owner, orderId);
+  }
   return {
-    issue, refresh, reserve,
+    issue, refresh, reserve, requestCheck,
     async reconcile() {
       store.run("DELETE FROM learning_provider_contacts WHERE ref IN (SELECT i.ref FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id WHERE i.expires_at<=? OR o.status<>'pending')", store.now());
       for (let i = 0; i < 3; i++) {
@@ -257,7 +276,7 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
             WHERE i.invoice IS NOT NULL AND i.payment_id IS NULL AND i.next_check_at<=? AND i.expires_at>?
               AND o.status='pending' AND o.expires_at>? AND o.buyer_id=i.owner_id AND o.amount=i.amount AND o.buyer_role=i.buyer_role
             ORDER BY i.next_check_at, i.created_at LIMIT 1`, now, now, now);
-          if (row) store.run('UPDATE learning_provider_invoices SET next_check_at=? WHERE ref=?', now + 60_000, row.ref);
+          if (row) store.run('UPDATE learning_provider_invoices SET next_check_at=? WHERE ref=?', now + (now - row.created_at < 5 * 60_000 ? 15_000 : 60_000), row.ref);
           return row;
         });
         if (!invoice) break;

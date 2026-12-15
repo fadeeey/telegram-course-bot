@@ -7,6 +7,7 @@ const practices = {
   "lesson-5": ["reflection", "Выбрать следующий шаг после попытки"],
   "lesson-6": ["training", "Сформулировать конкретную просьбу о поддержке"],
 };
+export const lessonEmoji = id => ({'lesson-1':'🎯','lesson-2':'🌬️','lesson-3':'👀','lesson-4':'⛷️','lesson-5':'🔄','lesson-6':'🤝'}[id] ?? '📚');
 export const learningLessons = releaseLessons.map((lesson, index) => ({
   ...lesson, title: `Блок ${index + 1}`, topic: lesson.title, clip: lesson.clip ?? lesson.id,
   type: 'video', practiceType: practices[lesson.id][0], habit: practices[lesson.id][1], version: 1,

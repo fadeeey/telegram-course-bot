@@ -130,7 +130,7 @@ test('worker confirms payment and sends access without a click; cooldown survive
   const dir = mkdtempSync(join(tmpdir(), 'learning-poll-')); const path = join(dir, 'db');
   let clock = 1000000; let { app, client, setInvoice, setPayment } = setup(path, () => clock);
   const { order, invoice, result } = await prepare(app);
-  assert.equal(result.reply_markup.inline_keyboard[0][0].text, 'Перейти к оплате');
+  assert.equal(result.reply_markup.inline_keyboard[0][0].text, '💳 Перейти к оплате');
   assert.match(result.text, /бот пришлёт сообщение и откроет курс/);
   clock += 60_000;
   let calls = 0; const original = client.invoice; client.invoice = async (...args) => { calls++; return original(...args); };
@@ -160,14 +160,14 @@ test('invoice notice opens the same invoice status and delays manual checking', 
     const deliveries = [];
     await app.outbox.tick(async (_, body) => { deliveries.push(body); return { message_id: 1 }; }, app.prepareNotice);
     const buttons = deliveries[0].reply_markup.inline_keyboard.flat();
-    assert.ok(buttons.some(b => b.text === 'Перейти к оплате' && b.url === invoice.url));
-    const status = buttons.find(b => b.text === 'Статус счёта');
+    assert.ok(buttons.some(b => b.text === '💳 Перейти к оплате' && b.url === invoice.url));
+    const status = buttons.find(b => b.text === '🧾 Статус счёта');
     assert.equal(status.callback_data, 'provider-parent:' + order.id);
     const early = await app.handle(10, status.callback_data);
-    assert.ok(!early.reply_markup.inline_keyboard.flat().some(b => b.text === 'Проверить оплату'));
+    assert.ok(!early.reply_markup.inline_keyboard.flat().some(b => b.text === '🔍 Проверить оплату'));
     now += 90_000;
     const delayed = await app.handle(10, status.callback_data);
-    assert.ok(delayed.reply_markup.inline_keyboard.flat().some(b => b.text === 'Проверить оплату'));
+    assert.ok(delayed.reply_markup.inline_keyboard.flat().some(b => b.text === '🔍 Проверить оплату'));
     await app.payments.reconcile();
     assert.equal(creates, 1);
     assert.equal(app.store.one('SELECT count(*) n FROM learning_provider_invoices WHERE order_id=?', order.id).n, 1);
@@ -494,15 +494,15 @@ test('sent invoice notice works through Telegram stale-message guard only for it
     calls.length=0;await press(10,200,action);
     let screen=calls.find(x=>x.method==='sendMessage').body;
     assert.ok(screen.reply_markup.inline_keyboard.flat().some(b=>b.url===invoice.url));
-    assert.ok(!screen.reply_markup.inline_keyboard.flat().some(b=>b.text==='Проверить оплату'));
+    assert.ok(!screen.reply_markup.inline_keyboard.flat().some(b=>b.text==='🔍 Проверить оплату'));
     assert.equal(navigation.get(10),300);assert.equal(creates,1);
     app.store.run('UPDATE learning_provider_invoices SET issue_error=1 WHERE order_id=?',order.id);
     calls.length=0;await press(10,200,action);screen=calls.find(x=>x.method==='sendMessage').body;
-    assert.ok(screen.reply_markup.inline_keyboard.flat().some(b=>b.text==='Проверить оплату'));
+    assert.ok(screen.reply_markup.inline_keyboard.flat().some(b=>b.text==='🔍 Проверить оплату'));
     app.store.run('UPDATE learning_provider_invoices SET issue_error=0 WHERE order_id=?',order.id);
     now+=90_000;calls.length=0;await press(10,200,action);
     screen=calls.find(x=>x.method==='sendMessage').body;
-    assert.ok(screen.reply_markup.inline_keyboard.flat().some(b=>b.text==='Проверить оплату'));
+    assert.ok(screen.reply_markup.inline_keyboard.flat().some(b=>b.text==='🔍 Проверить оплату'));
     setPayment(snapshot(invoice));await app.payments.refresh(10,order.id);
     calls.length=0;await press(10,200,action);screen=calls.find(x=>x.method==='sendMessage').body;
     assert.ok(screen.reply_markup.inline_keyboard.flat().some(b=>b.callback_data==='course'));
@@ -537,4 +537,44 @@ test('provider confirmation schedules setup once on first payment and never back
     app.store.run("DELETE FROM outbox WHERE kind='training-setup'");await app.payments.notify(notice(invoice));
     assert.equal(app.store.one("SELECT count(*) n FROM outbox WHERE kind='training-setup'").n,0);
   } finally {app.close();}
+});
+
+test('invoice checks acknowledge first and target only the owner with throttling and shared in-flight work', async () => {
+  const {telegramDialog}=await import('../src/telegram.mjs'); let now=1_000_000; const {app,client}=setup(':memory:',()=>now);
+  try {
+    const {order}=await prepare(app); await app.outbox.tick(async()=>({message_id:200}),app.prepareNotice);
+    let release, gets=0; client.invoice=()=>{gets++;return new Promise(resolve=>{release=resolve;});};
+    const calls=[], nav=new Map([[10,100]]), call=async(method,body)=>{calls.push({method,body});return method==='sendMessage'?{message_id:300}:true;};
+    const handle=telegramDialog(call,'synthetic_bot',new Blob(),nav,{courseFlow:app.handle,learning:true,release:true,isInvoiceNotice:app.isInvoiceNotice,isPaymentCheck:app.isPaymentCheck,checkPayment:app.checkPayment});
+    const action='provider-parent:'+order.id,press=(messageId)=>handle({callback_query:{id:'q',from:{id:10},data:action,message:{message_id:messageId,chat:{id:10,type:'private'}}}});
+    await Promise.race([press(200),new Promise((_,reject)=>setTimeout(()=>reject(Error('blocked')),100))]);
+    assert.equal(calls[0].method,'answerCallbackQuery');assert.equal(calls[0].body.text,'Проверяем оплату…');assert.equal(gets,1);
+    assert.equal(app.store.one('SELECT next_check_at FROM learning_provider_invoices WHERE order_id=?',order.id).next_check_at,now+15_000);
+    calls.length=0;await press(300);assert.equal(calls.filter(x=>x.method==='answerCallbackQuery').length,1);assert.equal(gets,1);
+    assert.equal(app.payments.requestCheck(11,order.id,'parent'),undefined);assert.equal(app.payments.requestCheck(10,order.id,'athlete'),undefined);
+    release({});await new Promise(resolve=>setImmediate(resolve)); calls.length=0;await press(300);assert.equal(gets,1);
+  } finally {app.close();}
+});
+
+test('fresh pending checks are rescheduled in 15 seconds and old ones retain 60 seconds',async()=>{
+  let now=1_000_000;const {app}=setup(':memory:',()=>now);try{
+    const {order}=await prepare(app);app.store.run('UPDATE learning_provider_invoices SET next_check_at=0 WHERE order_id=?',order.id);
+    await app.payments.reconcile();assert.equal(app.store.one('SELECT next_check_at FROM learning_provider_invoices WHERE order_id=?',order.id).next_check_at,now+15_000);
+    now+=5*60_000;app.store.run('UPDATE learning_provider_invoices SET next_check_at=0 WHERE order_id=?',order.id);await app.payments.reconcile();
+    assert.equal(app.store.one('SELECT next_check_at FROM learning_provider_invoices WHERE order_id=?',order.id).next_check_at,now+60_000);
+  }finally{app.close();}
+});
+
+test('unrelated Telegram updates do not send a menu or consume an active form',async()=>{
+  const {telegramDialog}=await import('../src/telegram.mjs');const {app}=setup(':memory:');const calls=[];
+  const call=async(method,body)=>{calls.push({method,body});return {message_id:123};};
+  const handle=telegramDialog(call,'synthetic_bot',new Blob(),new Map(),{courseFlow:app.handle,learning:true,release:true});
+  const msg=(from,text,extra={})=>({message:{chat:{id:10,type:'private'},from,...(text===undefined?{}:{text}),...extra}});
+  try{
+    await handle(msg({id:10},'/start'));calls.length=0;
+    await handle(msg({id:11},'чужой текст'));await handle(msg({id:10,is_bot:true},'эхо'));await handle(msg(undefined,'текст'));await handle(msg({id:10},undefined,{photo:[]}));
+    assert.equal(calls.length,0); assert.equal(app.store.one('SELECT kind FROM learning_forms WHERE account_id=10').kind,'onboarding-name');
+    await handle(msg({id:10},'/skip'));assert.ok(calls.some(x=>x.method==='sendMessage')); calls.length=0;
+    await handle(msg({id:10},'первый'));await handle(msg({id:10},'второй'));assert.equal(calls.length,0);
+  }finally{app.close();}
 });

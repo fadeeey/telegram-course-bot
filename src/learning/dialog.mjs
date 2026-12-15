@@ -2,13 +2,13 @@ import { learningLessons } from "./config.mjs";
 const courseTitle = "Психология в горных лыжах";
 const welcome = `Привет! Я Нина Соснина ⛷️ Много лет я занималась горными лыжами и выступала на соревнованиях. Мне знакома мысль «А если я ошибусь?», которая приходит в голову в стартовом домике.
 
-Я создала курс «Психология в горных лыжах» для спортсменов 12–18 лет и их родителей. Внутри шесть коротких видео и упражнения, которые можно попробовать на ближайшей тренировке. Будем разбираться, как справляться с волнением перед стартом, возвращать внимание к трассе и после помарки выбирать, что попробовать в следующем заезде.
+📚 Я создала курс «Психология в горных лыжах» для спортсменов 12–18 лет и их родителей. Внутри шесть коротких видео и упражнения, которые можно попробовать на ближайшей тренировке. Будем разбираться, как справляться с волнением перед стартом, возвращать внимание к трассе и после помарки выбирать, что попробовать в следующем заезде.
 
-Если вы здесь как родитель, в курсе есть подсказки, как поддержать спортсмена до старта и после финиша без лишнего давления.
+🤝 Если вы здесь как родитель, в курсе есть подсказки, как поддержать спортсмена до старта и после финиша без лишнего давления.
 
-Первый урок бесплатный. Начнём с того, что тебе сейчас нравится в лыжах, а в конце ты выберешь одну небольшую цель на ближайшую тренировку.
+🎬 Первый урок бесплатный. Начнём с того, что тебе сейчас нравится в лыжах, а в конце ты выберешь одну небольшую цель на ближайшую тренировку.
 
-Как тебя зовут? Напиши имя или отправь «пропустить» / /skip.`;
+👋 Как тебя зовут? Напиши имя или отправь «пропустить» / /skip.`;
 import { buy, button, course, help, LearningError, menu, migrate, money, requireThat, rules, screen } from "./ui.mjs";
 import { normalizeName } from "./profile.mjs";
 
@@ -128,7 +128,7 @@ export function createLearningDialog(store, {
       }
       case "start":
         clear();
-        return screen("«" + courseTitle + "»", purchase, [free], [program], [rules], [help]);
+        return screen("⛷️ «" + courseTitle + "»", purchase, [free], [program], [rules], [help]);
       case "course":
       case "about":
         store.event("program_opened", id);
@@ -144,7 +144,7 @@ export function createLearningDialog(store, {
         store.event("free_video_opened", id);
         const rows = [[button("Я посмотрел", "demo_done")], [button("Назад", origin === "about" ? "about" : "start")]];
         if (!media.has(lesson.clip)) return screen("Бесплатное видео временно недоступно.", ...rows);
-        return { ...screen("Бесплатный урок · " + lesson.title + " · " + lesson.topic + "\n\n" + lesson.summary, ...rows), clip: lesson.clip };
+        return { ...screen("🎬 Бесплатный урок · " + lesson.title + " · " + lesson.topic + "\n\n" + lesson.summary, ...rows), clip: lesson.clip };
       }
       case "demo_done":
         store.event("free_video_confirmed", id);
@@ -291,7 +291,7 @@ export function createLearningDialog(store, {
       if (!action.startsWith("telegram:") && !["owner:previews", "owner:noop"].includes(action) && !action.startsWith("owner:preview:")) store.observe({ id, name: user.first_name ?
         [user.first_name, user.last_name].filter(Boolean).join(" ") : undefined, username: user.username }, source);
       if (isUpdate && !store.run("INSERT OR IGNORE INTO learning_updates VALUES (?,?,?)", botId, context.updateId, store.now()).changes) {
-        return screen("Действие уже обработано. Откройте актуальный экран.", [menu]);
+        return action === "input" ? undefined : screen("Действие уже обработано. Откройте актуальный экран.", [menu]);
       }
       const current = store.one("SELECT kind,data FROM learning_forms WHERE account_id=? AND expires_at>?", id, store.now());
       const clear = () => store.run("DELETE FROM learning_forms WHERE account_id=?", id);
@@ -357,7 +357,7 @@ export function createLearningDialog(store, {
           if (result) return result;
         }
         if (action.startsWith("telegram:")) return;
-        return base(args) ?? (action === "input" ? screen("Выберите действие в меню.", [menu, help]) : undefined);
+        return base(args) ?? (action === "input" && args.form ? screen("Выберите действие в меню.", [menu, help]) : undefined);
       } catch (error) {
         if (!(error instanceof LearningError) && !Object.hasOwn(errors, error.code)) throw error;
         if (["order_inactive", "buyer_role_required", "buyer_role_changed"].includes(error.code)) {

@@ -37,8 +37,8 @@ test('Telegram verifies sender identity for owner commands and callbacks',async 
   const {telegramDialog,openNavigation}=await import('../src/telegram.mjs');const app=setup(t),navigation=openNavigation(':memory:',5);t.after(()=>navigation.close());
   let visible;const call=async(method,body)=>{if(method==='sendMessage'){visible={chat:{id:99,type:'private'},message_id:123,text:body.text,reply_markup:body.reply_markup};return visible;}if(method==='editMessageText'){visible={...visible,text:body.text,reply_markup:body.reply_markup};return visible;}return true;};
   const handle=telegramDialog(call,'FixtureBot',new Blob(),navigation,{courseFlow:app.handle,learning:true,release:true});
-  await handle({message:{chat:{id:99,type:'private'},from:{id:98},text:'/admin'}});assert.match(visible.text,/личном чате/);
-  await handle({message:{chat:{id:99,type:'private'},text:'/admin'}});assert.match(visible.text,/личном чате/);
+  await handle({message:{chat:{id:99,type:'private'},from:{id:98},text:'/admin'}});assert.equal(visible,undefined);
+  await handle({message:{chat:{id:99,type:'private'},text:'/admin'}});assert.equal(visible,undefined);
   await handle({message:{chat:{id:99,type:'private'},from:{id:99},text:'/admin'}});assert.match(visible.text,/Панель владельца/);
   await handle({callback_query:{id:'q',from:{id:98},message:visible,data:'owner:grant'}});assert.equal(app.store.one('SELECT kind FROM learning_forms WHERE account_id=99'),undefined);
 });
