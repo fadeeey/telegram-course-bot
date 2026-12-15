@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { openLearningStore } from "../src/learning/store.mjs";
+import { createLearningApplication } from "../src/learning/app.mjs";
 import { createLearningDialog } from "../src/learning/dialog.mjs";
 
 test("учёт входов, ввод промокода и оплата через обычный диалог", (t) => {
@@ -23,4 +24,15 @@ test("учёт входов, ввод промокода и оплата чер�
   assert.match(flow(55, pay, undefined, { updateId: 2 }).text, /уже обработано/);
   assert.equal(store.one("SELECT count(*) n FROM enrollments").n, 1);
   assert.equal(store.one("SELECT campaign FROM orders").campaign, "group-26");
+});
+
+test('input outside a form and repeated input do not replace the menu',()=>{
+  const app=createLearningApplication(':memory:',{secret:'silent-input'});try{
+    app.handle(55,'start');assert.ok(app.handle(55,'input','/skip', {updateId:700}));
+    assert.equal(app.handle(55,'input','неизвестный текст',{updateId:701}),undefined);
+    assert.equal(app.handle(55,'input','ещё текст',{updateId:702}),undefined);
+    assert.equal(app.handle(55,'input','повтор',{updateId:702}),undefined);
+    assert.match(app.handle(55,'promo').text,/промокод/i);
+    assert.match(app.handle(55,'input','неверный код',{updateId:703}).text,/промокод/i);
+  }finally{app.close();}
 });

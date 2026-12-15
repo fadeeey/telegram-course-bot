@@ -21,7 +21,7 @@ test("помощь после неверного промокода закрыв
   assert.match(flow(71, "input", "неверный").text, /Промокод/);
   const attempts = store.one("SELECT count FROM promo_attempts WHERE buyer_id=?", 71).count;
   flow(71, "help");
-  assert.match(flow(71, "input", "Нужна помощь").text, /Выберите действие/);
+  assert.equal(flow(71, "input", "Нужна помощь"), undefined);
   assert.equal(store.one("SELECT count FROM promo_attempts WHERE buyer_id=?", 71).count, attempts);
   flow(71, "support-ask");
   assert.match(flow(71, "input", "Нужна помощь").text, /Нужна помощь/);
@@ -331,7 +331,7 @@ test('имя покупателя и имя спортсмена независ�
  assert.match(flow(id,'profile:name').text,/имя используется в напоминаниях/);flow(id,'input','Саша');
  flow(id,'account-name');flow(id,'input','Мария');assert.equal(app.profiles.profile(member.id).name,'Саша');
  const schedule=flow(id,'training:profile'),add=flat(schedule).find(b=>b.text==='Добавить тренировку');flow(id,add.callback_data);flow(id,'train:day:1');
- flow(id,'settings');assert.match(flow(id,'input','10:00').text,/Выберите действие/);assert.equal(app.profiles.slots(member.id).length,0);
+ flow(id,'settings');assert.equal(flow(id,'input','10:00'),undefined);assert.equal(app.profiles.slots(member.id).length,0);
 });
 
 test('расписание из профиля сохраняет страницу и источник при добавлении и редактировании',t=>{

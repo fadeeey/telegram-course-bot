@@ -107,7 +107,7 @@ export function openNavigation(file, botId) {
   };
 }
 
-export function telegramDialog(call, username, demo, navigation = new Map(), { courseFlow, paidDemo, media = new Map(), release = false, localApi = false, learning = false, retireTemporary, isInvoiceNotice } = {}) {
+export function telegramDialog(call, username, demo, navigation = new Map(), { courseFlow, paidDemo, media = new Map(), release = false, localApi = false, learning = false, retireTemporary, isInvoiceNotice, isPaymentCheck, checkPayment } = {}) {
   const cachedVideos = new Map();
 
   async function retire(chat, messageId, wasPaid = false) {
@@ -275,6 +275,11 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
         answer.text = "Откройте /course, чтобы получить новую карточку с защитой видео.";
       } else {
         try {
+          if (learning && isPaymentCheck?.(chat, query.data)) {
+            await call("answerCallbackQuery", { ...answer, text: "Проверяем оплату…" }).catch(error => { if (error.status !== 400) throw error; });
+            acknowledged = true;
+            checkPayment?.(chat, query.data);
+          }
           const content = !release && query.data === "demo" ? demoScreen : await getScreen(chat, query.data, undefined,
             { user: query.from, updateId: update.update_id, chatType: "private", chat: { id: chat, type: "private" } });
           const hasMedia = query.message.video || query.message.document || navigation.clip?.(chat);
@@ -334,6 +339,7 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
     if (message?.chat?.type !== "private" || typeof message.text !== "string") return;
     const text = message.text.trim();
     if (learning) {
+      if (message.from?.id !== message.chat.id || message.from?.is_bot) return;
       const context = { user: message.from, updateId: update.update_id, chatType: message.from?.id === message.chat.id ? "private" : undefined, chat: { id: message.chat.id, type: "private" } };
       const match = /^\/(start|course|help|settings|admin|staff|id)(?:@([A-Za-z0-9_]+))?(?:\s+(\S+))?$/i.exec(text);
       if (match && (!match[2] || match[2].toLowerCase() === username.toLowerCase())) {
@@ -600,14 +606,14 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
       if (recipient != null && String(recipient) !== String(liveTest.id)) throw new Error("Реальная оплата ограничена одним чатом.");
       return call(method, params, timeout);
     } : call;
-    const handle = telegramDialog(restrictedCall, bot.username, new Blob([payload], { type: "video/mp4" }), navigation, { courseFlow, paidDemo, media, release, localApi, learning, retireTemporary: learningApp?.outbox.retireTemporary, isInvoiceNotice: learningApp?.isInvoiceNotice });
+    const handle = telegramDialog(restrictedCall, bot.username, new Blob([payload], { type: "video/mp4" }), navigation, { courseFlow, paidDemo, media, release, localApi, learning, retireTemporary: learningApp?.outbox.retireTemporary, isInvoiceNotice: learningApp?.isInvoiceNotice, isPaymentCheck: learningApp?.isPaymentCheck, checkPayment: learningApp?.checkPayment });
     const demoCall = (method, params, timeout) => {
       const recipient = params instanceof FormData ? params.get("chat_id") : params?.chat_id;
       if (recipient != null && String(recipient) !== demoId) throw new Error("Предпросмотр ограничен одним чатом.");
       return call(method, params, timeout);
     };
     const demoHandle = demoApp && telegramDialog(demoCall, bot.username, new Blob([payload], { type: "video/mp4" }), demoNavigation, {
-      courseFlow: demoApp.handle, media, release: true, localApi, learning: true, retireTemporary: demoApp.outbox.retireTemporary, isInvoiceNotice: demoApp.isInvoiceNotice,
+      courseFlow: demoApp.handle, media, release: true, localApi, learning: true, retireTemporary: demoApp.outbox.retireTemporary, isInvoiceNotice: demoApp.isInvoiceNotice, isPaymentCheck: demoApp.isPaymentCheck, checkPayment: demoApp.checkPayment,
     });
     const allowedLiveUpdate = update => {
       const m = update.message, q = update.callback_query;
