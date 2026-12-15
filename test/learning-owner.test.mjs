@@ -42,3 +42,15 @@ test('Telegram verifies sender identity for owner commands and callbacks',async 
   await handle({message:{chat:{id:99,type:'private'},from:{id:99},text:'/admin'}});assert.match(visible.text,/Панель владельца/);
   await handle({callback_query:{id:'q',from:{id:98},message:visible,data:'owner:grant'}});assert.equal(app.store.one('SELECT kind FROM learning_forms WHERE account_id=99'),undefined);
 });
+
+test('owner statistics separate paid and free access, format headings and navigate details',t=>{
+  const a=setup(t),h=action=>a.handle(99,action,undefined,ctx(99));
+  a.store.observe({id:5}); const order=a.store.checkout(5,{buyerRole:'athlete'}); a.store.pay(5,order.id);
+  a.grants.grant(99,123,'athlete');
+  const overview=h('owner:stats'); assert.match(overview.text,/Оплаченные заказы: 1/); assert.match(overview.text,/Ручные: 1/); assert.match(overview.text,/По промокоду: 0/);
+  for(const entity of overview.entities) assert.ok(overview.text.slice(entity.offset,entity.offset+entity.length).length>0);
+  assert.match(h(cb(overview,'owner:stats:funnel:')).text,/Уникальные аккаунты/);
+  assert.match(h(cb(overview,'owner:stats:reasons:')).text,/данных нет/);
+  assert.match(h('owner:home').text,/Панель владельца/); assert.equal(h('owner:home').entities,undefined);
+  assert.match(a.handle(98,'owner:stats:funnel:0',undefined,ctx(98)).text,/только владельцу/);
+});

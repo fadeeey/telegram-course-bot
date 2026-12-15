@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { button, migrate, requireThat, screen, money } from './ui.mjs';
 import { previewNotifications } from './reminders.mjs';
+import { ownerStats } from './owner-stats.mjs';
 
 export function createOwner(store, { ownerIds = new Set(), grants, audience } = {}) {
   migrate(store, 'owner-audit-1', `CREATE TABLE learning_owner_audit(id TEXT PRIMARY KEY, actor_id INTEGER NOT NULL, operation TEXT NOT NULL, target TEXT NOT NULL, created_at INTEGER NOT NULL) STRICT;`);
@@ -35,11 +36,7 @@ export function createOwner(store, { ownerIds = new Set(), grants, audience } = 
     if(action==='owner:noop')return screen('Это пример кнопки. Действия не выполняются.',[button('🔔 К примерам','owner:previews')],[back]);
     if(action==='owner:previews')return screen('🔔 Примеры уведомлений\nТексты показаны только вам. Кнопки в примерах не выполняют действий.',...previewSamples().map(({kind})=>[button(kind,'owner:preview:'+kind)]),[back]);
     if(action.startsWith('owner:preview:')){const sample=previewSamples().find(x=>x.kind===action.slice(14));requireThat(sample,'Пример не найден.');return screen('🔎 Пример: '+sample.kind+'\n\n'+sample.text,sample.buttons.map(label=>button(label+' (пример)','owner:noop')),[button('⬅️ К примерам','owner:previews')],[back]);}
-    if(action==='owner:stats'){
-      const report=audience.summary(), totals=store.one("SELECT count(*) n,COALESCE(sum(amount),0) revenue FROM orders WHERE status='paid'");
-      const lines=report.byCampaign.slice(0,20).map(x=>`${x.category} · ${x.campaign ?? 'без кампании'}: оплачено ${x.paid??0}, ${money(x.revenue??0)}`);
-      return screen(`📊 Статистика\nОплачено заказов: ${totals.n}\nВыручка: ${money(totals.revenue)}\nРучные и бесплатные выдачи не входят в выручку.\n\nПо кампаниям:\n`+lines.join('\n')+'\n\nВоронка:\n'+report.funnel.map(x=>`${x.type}: ${x.n}`).join('\n')+'\n\nИсточники:\n'+report.bySource.slice(0,20).map(x=>`${x.source??'не указан'}: ${x.reached}, оплачено ${x.paid??0}`).join('\n')+'\n\nАктивность:\n'+report.engagement.slice(0,20).map(x=>`${x.block??'—'} · ${x.type}: ${x.n}`).join('\n')+'\n\nПричины отказа:\n'+report.skipped.map(x=>`${x.reason}: ${x.n}`).join('\n'),[back]);
-    }
+    if(action==='owner:stats'||action.startsWith('owner:stats:')) return ownerStats(store,audience,action) ?? screen('Экран устарел.',[back]);
     if(action==='owner:grant'||action==='owner:revoke'){begin(action==='owner:grant'?'owner-grant-id':'owner-revoke-id');return screen('Введите числовой Telegram ID получателя.',[back]);}
     if(action==='owner:promo-create'){begin('owner-promo-scope');return screen('Для кого промокод?',[button('👤 Персональный','owner:scope:personal'),button('👥 Общий','owner:scope:group')],[back]);}
     if(action.startsWith('owner:scope:')){requireThat(form?.kind==='owner-promo-scope','Экран устарел.');const scope=action.slice(12);requireThat(['personal','group'].includes(scope),'Неизвестный вариант.');begin(scope==='personal'?'owner-promo-id':'owner-promo-percent',{scope});return screen(scope==='personal'?'Введите Telegram ID покупателя.':'Введите скидку в процентах: целое число от 1 до 100.',[back]);}
