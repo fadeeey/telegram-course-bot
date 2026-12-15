@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createParentNotifications } from "./parent-notifications.mjs";
 import { addDays, day, instant, local, minute, parseTime, showTime } from "./time.mjs";
-import { buy, button, course, help, menu, migrate, requireThat, screen } from "./ui.mjs";
+import { buy, buttonLabel, button, course, help, menu, migrate, requireThat, screen } from "./ui.mjs";
 
 const prefsButton = button("🔔 Уведомления", "preferences");
 const habitButton = button("🌱 Мои привычки", "habits");
@@ -183,7 +183,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       });
     }
   }
-  const link = (label, action) => username ? { inline_keyboard: [[{ text: label, url: "https://t.me/" + username + "?start=go_" + action }]] } : undefined;
+  const link = (label, action) => username ? { inline_keyboard: [[{ text: buttonLabel(label), url: "https://t.me/" + username + "?start=go_" + action }]] } : undefined;
   function preparation(job) {
     const { kind, data, recipient } = job;
     const now = store.now();

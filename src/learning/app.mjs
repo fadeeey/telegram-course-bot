@@ -72,7 +72,7 @@ export function createLearningApplication(path, {
       if (!ready) wakePayment();
       const showCheck = invoice && (invoice.issue_error || store.now() - invoice.created_at >= 90_000);
       return screen(ready ? (payment.mode === "demo-preview" ? (payment.method === "card" ? "Тестовая карта PayKeeper, 10 ₽ условно. На шлюзе используйте заполненные тестовые данные, пройдите капчу и завершите оплату. После подтверждения бот пришлёт уведомление и откроет курс." : "Тестовый СБП, 10 ₽ условно. На шлюзе пройдите капчу и завершите оплату. После подтверждения бот откроет курс.") : "Счёт готов. После подтверждения оплаты бот пришлёт сообщение и откроет курс.") : (invoice?.issue_error && invoice.issue_attempted ? "Статус счёта уточняется. Если ссылка не появится, обратитесь в поддержку: повторное создание не выполняется." : "Счёт готовится и проверяется. Бот пришлёт ссылку, когда она будет готова."),
-        ready && [{ text: "Перейти к оплате", url: invoice.url }],
+        ready && [{ text: "💳 Перейти к оплате", url: invoice.url }],
         showCheck && [button("Проверить оплату", "provider-" + role + ":" + orderId)],
         [button("Назад", "order-view:" + orderId)], [menu]);
     } : (...args) => {
@@ -127,31 +127,31 @@ export function createLearningApplication(path, {
             if (job.kind === "payment-receipt") {
               const receipt = store.one("SELECT i.receipt_url FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id WHERE i.order_id=? AND i.owner_id=? AND i.receipt_url IS NOT NULL AND o.status='paid'", job.data.order_id, job.recipient);
               if (!receipt) return;
-              return { text: "Чек об оплате готов.", reply_markup: { inline_keyboard: [[{ text: "Открыть чек", url: receipt.receipt_url }]] } };
+              return { text: "Чек об оплате готов.", reply_markup: { inline_keyboard: [[{ text: "🧾 Открыть чек", url: receipt.receipt_url }]] } };
             }
             if (job.kind === "payment-invoice") {
               const invoice = store.one("SELECT i.* FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id WHERE i.order_id=? AND i.owner_id=? AND i.invoice IS NOT NULL AND i.expires_at>? AND o.expires_at>? AND o.status='pending' AND o.buyer_id=i.owner_id AND o.amount=i.amount AND i.currency='RUB' AND o.buyer_role=i.buyer_role", job.data.order_id, job.recipient, store.now(), store.now());
               if (!invoice) return;
-              return { text: "Счёт готов. После оплаты бот откроет курс.", reply_markup: { inline_keyboard: [[{ text: "Перейти к оплате", url: invoice.url }], [button("Статус счёта", "provider-" + invoice.buyer_role + ":" + invoice.order_id)]] } };
+              return { text: "Счёт готов. После оплаты бот откроет курс.", reply_markup: { inline_keyboard: [[{ text: "💳 Перейти к оплате", url: invoice.url }], [button("Статус счёта", "provider-" + invoice.buyer_role + ":" + invoice.order_id)]] } };
             }
             if (job.kind === "grant-open") {
               const access = family.access(job.recipient);
               if (!access || access.id !== job.data.enrollment_id || !family.activeEnrollment(access.id) || !store.one("SELECT 1 FROM learning_grant_audit WHERE id=? AND operation IN ('grant','promotion') AND enrollment_id=? AND target_id=? AND NOT EXISTS (SELECT 1 FROM learning_grant_audit later WHERE later.enrollment_id=learning_grant_audit.enrollment_id AND later.operation='revoke' AND later.rowid>learning_grant_audit.rowid)", job.data.audit_id, access.id, job.recipient)) return;
-              return { text: "🎉 Доступ к курсу открыт." + (remindersEnabled ? "\n\nУчебные уведомления включены по умолчанию. Их можно настроить или выключить в настройках." : ""), reply_markup: username && { inline_keyboard: [[{ text: "Открыть курс", url: "https://t.me/" + username + "?start=go_course" }]] } };
+              return { text: "🎉 Доступ к курсу открыт." + (remindersEnabled ? "\n\nУчебные уведомления включены по умолчанию. Их можно настроить или выключить в настройках." : ""), reply_markup: username && { inline_keyboard: [[{ text: "📚 Открыть курс", url: "https://t.me/" + username + "?start=go_course" }]] } };
             }
             if (job.kind === "payment") {
               const order = store.one("SELECT * FROM orders WHERE id=? AND buyer_id=? AND status='paid'", job.data.order_id, job.recipient);
               const access = family.access(job.recipient);
               if (!order || !access || access.order_id !== order.id || access.role === "locked") return;
               return { text: (simulatedPayment ? "Тестовая оплата: списания не было. Доступ к курсу открыт." : "Доступ к курсу открыт") + (remindersEnabled ? "\n\nУчебные уведомления включены по умолчанию. Их можно настроить или выключить в настройках." : "") + (["athlete", "shared"].includes(access.role) ? "\n\nЕсли хотите настроить позже, откройте «Настройки» → «Расписание тренировок»." : ""), reply_markup: username && { inline_keyboard: [
-                [{ text: "Открыть курс", url: "https://t.me/" + username + "?start=go_course" }],
+                [{ text: "📚 Открыть курс", url: "https://t.me/" + username + "?start=go_course" }],
                 ...(["athlete", "shared"].includes(access.role) ? [[{ text: "📅 Настроить тренировки", url: "https://t.me/" + username + "?start=go_training" }]] : []),
               ] } };
             }
             if (job.kind === "reply") {
               const reply = support.preparation(job);
               if (!reply) return;
-              return { ...reply, reply_markup: username && { inline_keyboard: [[{ text: "Открыть обращение", url: "https://t.me/" + username + "?start=go_ticket_" + reply.ticketId }]] } };
+              return { ...reply, reply_markup: username && { inline_keyboard: [[{ text: "💬 Открыть обращение", url: "https://t.me/" + username + "?start=go_ticket_" + reply.ticketId }]] } };
             }
             return reminders.preparation(job);
     }

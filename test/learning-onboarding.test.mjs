@@ -24,7 +24,7 @@ test("приветствие сохраняется, имя переживает
   assert.match(handle(1, "input", "123").text, /Введите имя/);
   const home = handle(1, "input", "Саша", { user: { first_name: "Другое" } });
   assert.match(home.text, /Приятно познакомиться, Саша!/);
-  assert.deepEqual(buttons(home).map(b => b.text), ["🛒 Купить курс", "Смотреть бесплатный урок", "Программа", "Правила курса", "💬 Поддержка"]);
+  assert.deepEqual(buttons(home).map(b => b.text), ["🛒 Купить курс", "🎬 Смотреть бесплатный урок", "📚 Программа курса", "📋 Правила курса", "💬 Поддержка"]);
   handle(1, "start", undefined, { user: { first_name: "Иное" } });
   assert.equal(store.one("SELECT address FROM learning_address WHERE account_id=1").address, "Саша");
   assert.doesNotMatch(handle(1, "start").text, /Привет! Я Нина/);

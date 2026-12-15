@@ -1,3 +1,4 @@
+import {buttonLabel} from "../src/learning/ui.mjs";
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createLearningApplication} from '../src/learning/app.mjs';
@@ -6,7 +7,7 @@ import {buildVerifiedMenus,validate} from '../tools/verified-menus/generate.mjs'
 let snapshot;
 test.before(async()=>{snapshot=await buildVerifiedMenus({maxDepth:1,maxMenusPerFixture:20});});
 const root=id=>snapshot.menus.find(m=>m.id===`menu:${id}:root`);
-function follow(menu,label){const button=menu.keyboard.flat().find(b=>b.text===label);assert.ok(button,`missing ${label}`);const edge=snapshot.edges.find(e=>e.buttonId===button.id);assert.equal(edge.result,'message');return snapshot.menus.find(m=>m.id===edge.toMenuId);}
+function follow(menu,label){const button=menu.keyboard.flat().find(b=>b.text===buttonLabel(label));assert.ok(button,`missing ${label}`);const edge=snapshot.edges.find(e=>e.buttonId===button.id);assert.equal(edge.result,'message');return snapshot.menus.find(m=>m.id===edge.toMenuId);}
 test('captured start, rules, purchase and family screens come from handler results',()=>{
   const start=root('learning-visitor');assert.equal(snapshot.startMenuId,start.id);assert.equal(start.entry,'/start');
   assert.match(start.text,/Привет! Я Нина/);

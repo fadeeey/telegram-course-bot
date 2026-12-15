@@ -63,10 +63,10 @@ for (const [name, beforeBuy, expected] of routes) {
     assert.match(person.page.text, /^«Психология в горных лыжах»\n\nБез промокода — 3\s999 ₽\nС промокодом АМД — 2\s999 ₽[\s\S]*Бессрочный доступ/);
     assert.equal(app.store.pendingOrder(person.id), undefined);
     assert.ok(!person.buttons().some((item) => item.callback_data === "promo" || item.callback_data === "checkout"));
-    assert.equal(person.buttons().find((item) => item.callback_data === "payment-options").text, "Оплатить");
+    assert.equal(person.buttons().find((item) => item.callback_data === "payment-options").text, "💳 Оплатить");
     person.press("payment-options");
     assert.equal(app.store.pendingOrder(person.id), undefined);
-    assert.deepEqual(person.buttons().slice(0, 2).map(({ text }) => text), ["Ввести промокод", "Нет промокода"]);
+    assert.deepEqual(person.buttons().slice(0, 2).map(({ text }) => text), ["🎟️ Ввести промокод", "🎟️ Нет промокода"]);
     person.press("checkout");
     assert.equal(app.store.account(person.id).audience, null);
     person.chooseRole("parent");
@@ -220,7 +220,7 @@ test("включённая рассылка требует явного согл
   const person = visitor(17);
   person.press("buy");
   person.press("marketing:ask");
-  assert.ok(person.buttons().some((button) => button.text === "Я взрослый · включить"));
+  assert.ok(person.buttons().some((button) => button.text === "🔘 Я взрослый · включить"));
   assert.equal(app.store.account(person.id).marketing, 0);
   person.press("marketing:on");
   app.reminders.plan();

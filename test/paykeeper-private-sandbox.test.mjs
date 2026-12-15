@@ -47,7 +47,7 @@ test('private sandbox offers normal prices for two users and opens only on verif
       await app.handle(id,`provider-${code ? 'parent':'athlete'}:${order.id}`);
       await app.payments.reconcile();
       const screen = await app.handle(id,`provider-${code ? 'parent':'athlete'}:${order.id}`); history.push(screen);
-      const link = buttons(screen).find(b=>b.text==='Перейти к оплате').url;
+      const link = buttons(screen).find(b=>b.text==='💳 Перейти к оплате').url;
       assert.match(link,/^https:\/\/sandbox\.example\.com\/bill\/\d+$/);
       assert.doesNotMatch(history.map(s=>s?.text).join(' '),/тестов|капч|10 ₽|условн/i);
       const row = app.store.one('SELECT * FROM learning_provider_invoices WHERE order_id=?',order.id);

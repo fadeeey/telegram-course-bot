@@ -14,11 +14,11 @@ test('parent library can view every asset but cannot mutate shared progress',()=
 test('missing media does not record start and enqueue failure rolls back completion',()=>{const {s,b,options}=setup();options.media.clear();assert.throws(()=>b.open(1,'lesson-1'));assert.equal(b.progress(1,'lesson-1').started_at,undefined);options.media.set('lesson-1',{});b.open(1,'lesson-1');b.watch(1,'lesson-1');const failing=createBlocks(s,{...options,enqueue:()=>{throw new Error('queue unavailable');}});assert.throws(()=>failing.homework(1,'lesson-1','done'));assert.equal(b.progress(1,'lesson-1').homework_status,null);assert.equal(b.progress(1,'lesson-1').completed_at,null);assert.equal(s.one("SELECT count(*) n FROM events WHERE type='block_completed'").n,0);s.close();});
 
 const buttons=screen=>screen.reply_markup.inline_keyboard.flat();
-test('resume shows saved private assignment status and prioritizes assignment',()=>{const {s,b}=setup();b.open(1,'lesson-1');assert.match(b.handle({id:1,action:'watch:lesson-1'}).text,/Видео просмотрено\. Задание: ещё не отмечено/);for(const [status,label] of [['later','Позже'],['partial','Частично'],['difficulty','Возникла сложность']]){b.homework(1,'lesson-1',status);const before=s.all('SELECT * FROM block_progress');const card=b.handle({id:1,action:'block:lesson-1'});assert.match(card.text,new RegExp(label));assert.match(b.handle({id:1,action:'homework:lesson-1'}).text,new RegExp(label));assert.equal(buttons(card)[0].text,'Продолжить задание');assert.equal(buttons(card)[0].callback_data,'homework:lesson-1');assert.deepEqual(s.all('SELECT * FROM block_progress'),before);}b.homework(1,'lesson-1','done');const card=b.handle({id:1,action:'block:lesson-1'});assert.match(card.text,/Блок завершён/);assert.ok(!buttons(card).some(x=>x.text==='Завершить блок'));s.close();});
+test('resume shows saved private assignment status and prioritizes assignment',()=>{const {s,b}=setup();b.open(1,'lesson-1');assert.match(b.handle({id:1,action:'watch:lesson-1'}).text,/Видео просмотрено\. Задание: ещё не отмечено/);for(const [status,label] of [['later','Позже'],['partial','Частично'],['difficulty','Возникла сложность']]){b.homework(1,'lesson-1',status);const before=s.all('SELECT * FROM block_progress');const card=b.handle({id:1,action:'block:lesson-1'});assert.match(card.text,new RegExp(label));assert.match(b.handle({id:1,action:'homework:lesson-1'}).text,new RegExp(label));assert.equal(buttons(card)[0].text,'✍️ Продолжить задание');assert.equal(buttons(card)[0].callback_data,'homework:lesson-1');assert.deepEqual(s.all('SELECT * FROM block_progress'),before);}b.homework(1,'lesson-1','done');const card=b.handle({id:1,action:'block:lesson-1'});assert.match(card.text,/Блок завершён/);assert.ok(!buttons(card).some(x=>x.text==='📚 Завершить блок'));s.close();});
 test('parent summary shows current block and opening without assignment status',()=>{const {s,f,b}=setup();b.open(1,'lesson-1');const inv=f.createInvite(1),r=f.request(2,inv.token);f.verify(1,inv.id,r.code);f.confirm(1,r.id,r.version);b.watch(2,'lesson-1');b.homework(2,'lesson-1','difficulty');const card=b.handle({id:1,action:'block:lesson-1'});assert.doesNotMatch(card.text,/Возникла сложность|Задание:/);let summary=b.handle({id:1,action:'course'});assert.match(summary.text,/Текущий блок: 1\./);assert.match(summary.text,/есть сложность/);b.homework(2,'lesson-1','done');b.finish(2,'lesson-1');summary=b.handle({id:1,action:'course'});assert.match(summary.text,/Текущий блок: 2\./);assert.ok(summary.text.includes(showDate(b.progress(2,'lesson-2').opens_at,'Europe/Moscow')));assert.doesNotMatch(summary.text,/Выполнил|Возникла сложность/);s.close();});
 test('finish immediately reports opening, pause navigation and final library',()=>{const {s,b,jobs,tick}=setup();b.open(1,'lesson-1');b.watch(1,'lesson-1');b.homework(1,'lesson-1','done');const result=b.handle({id:1,action:'finish:lesson-1'});assert.ok(result.text.includes(showDate(b.progress(1,'lesson-2').opens_at,'Europe/Moscow')));assert.equal(jobs.length,1);const paused=b.handle({id:1,action:'block:lesson-2'});assert.ok(!buttons(paused).some(x=>x.callback_data==='block:lesson-2'));assert.ok(buttons(paused).some(x=>x.callback_data==='blocks'));assert.ok(buttons(paused).some(x=>x.callback_data==='block:lesson-1'));assert.ok(buttons(b.handle({id:1,action:'block:lesson-1'})).some(x=>x.callback_data==='video:lesson-1'));b.handle({id:1,action:'finish:lesson-1'});assert.equal(jobs.length,1);for(let i=2;i<=6;i++){tick(168*3600000);b.open(1,`lesson-${i}`);b.watch(1,`lesson-${i}`);b.homework(1,`lesson-${i}`,'done');const completed=b.handle({id:1,action:`finish:lesson-${i}`});if(i===6){assert.match(completed.text,/Курс завершён/);assert.ok(buttons(completed).some(x=>x.callback_data==='blocks'));}}assert.equal(jobs.length,5);s.close();});
 
-test('навигация и задание компактны, старый конспект не выдаёт файл',()=>{const {s,b,options}=setup();options.media.set('notes-lesson-1',{});const home=b.handle({id:1,action:'course'});assert.ok(buttons(home).some(x=>x.callback_data==='blocks'));assert.ok(!buttons(home).some(x=>x.callback_data==='course'||x.callback_data==='family'));const list=b.handle({id:1,action:'blocks'});assert.ok(!buttons(list).some(x=>['blocks','settings'].includes(x.callback_data)));const legacy=b.handle({id:1,action:'notes:lesson-1'});assert.equal(legacy.clip,undefined);assert.match(legacy.text,/Конспекты больше недоступны/);assert.ok(!buttons(legacy).some(x=>x.callback_data.startsWith('notes:')));b.open(1,'lesson-1');const hw=b.handle({id:1,action:'watch:lesson-1'});assert.deepEqual(buttons(hw).map(x=>x.text),['Выполнил','Продолжу позже','Нужна помощь','← Назад']);b.handle({id:1,action:'hw:lesson-1:done'});assert.ok(!buttons(b.handle({id:1,action:'block:lesson-1'})).some(x=>x.callback_data==='finish:lesson-1'));s.close();});
+test('навигация и задание компактны, старый конспект не выдаёт файл',()=>{const {s,b,options}=setup();options.media.set('notes-lesson-1',{});const home=b.handle({id:1,action:'course'});assert.ok(buttons(home).some(x=>x.callback_data==='blocks'));assert.ok(!buttons(home).some(x=>x.callback_data==='course'||x.callback_data==='family'));const list=b.handle({id:1,action:'blocks'});assert.ok(!buttons(list).some(x=>['blocks','settings'].includes(x.callback_data)));const legacy=b.handle({id:1,action:'notes:lesson-1'});assert.equal(legacy.clip,undefined);assert.match(legacy.text,/Конспекты больше недоступны/);assert.ok(!buttons(legacy).some(x=>x.callback_data.startsWith('notes:')));b.open(1,'lesson-1');const hw=b.handle({id:1,action:'watch:lesson-1'});assert.deepEqual(buttons(hw).map(x=>x.text),['✅ Выполнил','⏸️ Продолжу позже','💬 Нужна помощь','🔙 Назад']);b.handle({id:1,action:'hw:lesson-1:done'});assert.ok(!buttons(b.handle({id:1,action:'block:lesson-1'})).some(x=>x.callback_data==='finish:lesson-1'));s.close();});
 
 test('watch anchors the clock; homework gates and completes at three days or later',()=>{
   const {s,b,jobs,tick}=setup(), day=86400000;
@@ -66,7 +66,7 @@ test('главная завершённого курса упоминает за
 test('video revisit opens the saved assignment without recording another watch',()=>{
   const {s,b,jobs,tick}=setup();
   const first=b.handle({id:1,action:'video:lesson-1'});
-  assert.ok(buttons(first).some(x=>x.text==='Я посмотрел'&&x.callback_data==='watch:lesson-1'));
+  assert.ok(buttons(first).some(x=>x.text==='✅ Я посмотрел'&&x.callback_data==='watch:lesson-1'));
   assert.ok(!buttons(first).some(x=>x.text.includes('блок')));
   b.handle({id:1,action:'watch:lesson-1'});
   b.handle({id:1,action:'hw:lesson-1:later'});
@@ -74,7 +74,7 @@ test('video revisit opens the saved assignment without recording another watch',
   const events=s.one("SELECT count(*) n FROM events WHERE type='architecture_transition'").n;
   tick(1000);
   const reopened=b.handle({id:1,action:'video:lesson-1'});
-  assert.ok(buttons(reopened).some(x=>x.text==='К заданию'&&x.callback_data==='homework:lesson-1'));
+  assert.ok(buttons(reopened).some(x=>x.text==='📝 К заданию'&&x.callback_data==='homework:lesson-1'));
   assert.ok(!buttons(reopened).some(x=>x.callback_data==='watch:lesson-1'));
   assert.match(b.handle({id:1,action:'homework:lesson-1'}).text,/Позже/);
   assert.deepEqual(s.all('SELECT * FROM block_progress'),before);
@@ -90,13 +90,13 @@ test('video and assignment navigation follows available neighbours and protects 
   b.handle({id:1,action:'hw:lesson-1:done'});tick(168*3600000);
   for(const action of ['video:lesson-1','homework:lesson-1']) {
     const nav=buttons(b.handle({id:1,action}));
-    assert.ok(nav.some(x=>x.text==='Следующий блок →'&&x.callback_data==='video:lesson-2'));
-    assert.ok(!nav.some(x=>x.text==='← Предыдущий блок'));
+    assert.ok(nav.some(x=>x.text==='➡️ Следующий блок →'&&x.callback_data==='video:lesson-2'));
+    assert.ok(!nav.some(x=>x.text==='🔙 ← Предыдущий блок'));
   }
   b.handle({id:1,action:'video:lesson-2'});b.handle({id:1,action:'watch:lesson-2'});
   for(const action of ['video:lesson-2','homework:lesson-2']) {
     const nav=buttons(b.handle({id:1,action}));
-    assert.ok(nav.some(x=>x.text==='← Предыдущий блок'&&x.callback_data==='video:lesson-1'));
+    assert.ok(nav.some(x=>x.text==='🔙 ← Предыдущий блок'&&x.callback_data==='video:lesson-1'));
     assert.ok(!nav.some(x=>x.callback_data==='video:lesson-3'));
   }
   assert.throws(()=>b.handle({id:2,action:'video:lesson-2'}));
@@ -104,8 +104,8 @@ test('video and assignment navigation follows available neighbours and protects 
   const inv=f.createInvite(1),r=f.request(2,inv.token);f.verify(1,inv.id,r.code);f.confirm(1,r.id,r.version);
   for(const action of ['video:lesson-6','homework:lesson-6']) {
     const nav=buttons(b.handle({id:1,action}));
-    assert.ok(nav.some(x=>x.text==='← Предыдущий блок'&&x.callback_data==='video:lesson-5'));
-    assert.ok(!nav.some(x=>x.text==='Следующий блок →'));
+    assert.ok(nav.some(x=>x.text==='🔙 ← Предыдущий блок'&&x.callback_data==='video:lesson-5'));
+    assert.ok(!nav.some(x=>x.text==='➡️ Следующий блок →'));
   }
   assert.throws(()=>b.handle({id:2,action:'video:lesson-6'}));
   s.close();
