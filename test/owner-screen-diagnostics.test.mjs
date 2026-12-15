@@ -12,7 +12,7 @@ test('only successful owner private text screens produce minimal local diagnosti
   await traced('sendMessage',{chat_id:43,text:'не владелец'});
   await traced('sendVideo',{chat_id:42,caption:'Выберите действие в меню.'});
   fail=true;await assert.rejects(traced('sendMessage',{chat_id:42,text:'секрет'}));
-  assert.deepEqual(logs,[{event:'owner_text_screen',time:'2026-01-02T03:04:05.000Z',message_id:123,source:'send',generic_menu:true},{event:'owner_text_screen',time:'2026-01-02T03:04:05.000Z',message_id:123,source:'edit',generic_menu:false}]);
+  assert.deepEqual(logs,[{event:'owner_text_screen',time:'2026-01-02T03:04:05.000Z',message_id:123,source:'send',generic_menu:true},{event:'owner_text_screen',time:'2026-01-02T03:04:05.000Z',message_id:123,source:'edit',generic_menu:false},{event:'owner_video',time:'2026-01-02T03:04:05.000Z',message_id:123,source:'send',outcome:'success'}]);
   assert.equal(calls.length,5);const output=JSON.stringify(logs);for(const data of ['42','секрет','пароль','Личные данные','Выберите действие','callback'])assert.equal(output.includes(data),false);
   fail=false;await ownerScreenDiagnostics(call,owners,()=>{throw Error('log failure');})( 'sendMessage',{chat_id:42,text:'ok'});
 });
@@ -37,4 +37,15 @@ test('outbox delivery uses the same diagnostic wrapper only for the owner',async
     assert.deepEqual(logs,[{event:'owner_text_screen',time:'2026-01-02T03:04:05.000Z',message_id:99,source:'send',generic_menu:false}]);
     assert.equal(app.store.one("SELECT count(*) n FROM outbox WHERE status='sent'").n,2);
   }finally{app.close();}
+});
+
+test('free navigation and video diagnostics log only safe owner enums',async()=>{
+  const logs=[];const wrapped=ownerScreenDiagnostics(async(method,p)=>{if(method==='editMessageMedia')throw Error('sensitive provider text');return {message_id:77,chat:{id:p.chat_id,type:'private'}};},new Set([42]),x=>logs.push(JSON.parse(x)),()=>new Date('2026-01-02T03:04:05.000Z'));
+  wrapped.trace(42,'stale_free',12);wrapped.trace(42,'open_free',12);wrapped.trace(43,'open_free',12);wrapped.trace(42,'unknown callback text',12);
+  await wrapped('sendVideo',{chat_id:42,video:'file:///secret'});
+  await assert.rejects(wrapped('editMessageMedia',{chat_id:42,message_id:12,media:{type:'video',media:'file:///secret'}}));
+  await assert.rejects(wrapped('editMessageMedia',{chat_id:43,message_id:13,media:{type:'video',media:'file:///secret'}}));
+  assert.deepEqual(logs.map(x=>x.event),['stale_free','open_free','owner_video','owner_video']);
+  assert.equal(logs[2].source,'send');assert.equal(logs[2].outcome,'success');assert.equal(logs[3].source,'edit');assert.equal(logs[3].outcome,'failure');
+  for(const secret of ['42','43','secret','sensitive','callback','file:'])assert.equal(JSON.stringify(logs).includes(secret),false);
 });

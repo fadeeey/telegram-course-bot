@@ -38,18 +38,38 @@ const screens = {
 
 // Use the existing protected runtime log, and never write message contents or identities.
 export function ownerScreenDiagnostics(call, ownerIds, log = console.log, now = () => new Date()) {
-  return async (method, params, timeout) => {
-    const result = await call(method, params, timeout);
-    if (!['sendMessage', 'editMessageText'].includes(method) || !params || params instanceof FormData ||
-        !Number.isSafeInteger(params.chat_id) || !ownerIds.has(params.chat_id) ||
-        result?.chat?.type !== 'private' || result.chat.id !== params.chat_id ||
-        !Number.isSafeInteger(result.message_id) || result.message_id <= 0) return result;
+  const write = data => { try { log(JSON.stringify({ ...data, time: now().toISOString() })); } catch { /* Diagnostics cannot affect delivery. */ } };
+  const owner = id => Number.isSafeInteger(id) && ownerIds.has(id);
+  const trace = (id, event, messageId) => {
+    if (owner(id) && ['stale_free', 'open_free'].includes(event) && Number.isSafeInteger(messageId) && messageId > 0)
+      write({ event, message_id: messageId });
+  };
+  const wrapped = async (method, params, timeout) => {
+    const field = key => params instanceof FormData ? params.get(key) : params?.[key];
+    const chat = Number(field('chat_id'));
+    let media = field('media');
+    if (typeof media === 'string') { try { media = JSON.parse(media); } catch { media = undefined; } }
+    const isVideo = method === 'sendVideo' || (method === 'editMessageMedia' && media?.type === 'video');
+    let result;
+    try { result = await call(method, params, timeout); }
+    catch (error) {
+      if (isVideo && owner(chat)) {
+        const id = Number(field('message_id'));
+        write({event:'owner_video',source:method === 'sendVideo' ? 'send' : 'edit',outcome:'failure', ...(Number.isSafeInteger(id) && id > 0 ? {message_id:id} : {})});
+      }
+      throw error;
+    }
+    if (!owner(chat) || result?.chat?.type !== 'private' || result.chat.id !== chat || !Number.isSafeInteger(result.message_id) || result.message_id <= 0) return result;
+    if (isVideo) write({event:'owner_video',source:method === 'sendVideo' ? 'send' : 'edit',outcome:'success',message_id:result.message_id});
+    if (!['sendMessage', 'editMessageText'].includes(method) || params instanceof FormData) return result;
     const body = typeof params.text === 'string' ? params.text :
       Array.isArray(params.rich_message?.blocks) ? params.rich_message.blocks.map(block => typeof block?.text === 'string' ? block.text : '').join('') : '';
-    try { log(JSON.stringify({ event: 'owner_text_screen', time: now().toISOString(), message_id: result.message_id,
-      source: method === 'sendMessage' ? 'send' : 'edit', generic_menu: body.includes('Выберите действие в меню.') })); } catch { /* Diagnostics must not affect delivery. */ }
+    write({ event: 'owner_text_screen', message_id: result.message_id,
+      source: method === 'sendMessage' ? 'send' : 'edit', generic_menu: body.includes('Выберите действие в меню.') });
     return result;
   };
+  wrapped.trace = trace;
+  return wrapped;
 }
 
 class TelegramError extends Error {
@@ -123,7 +143,7 @@ export function openNavigation(file, botId) {
   };
 }
 
-export function telegramDialog(call, username, demo, navigation = new Map(), { courseFlow, paidDemo, media = new Map(), release = false, localApi = false, learning = false, retireTemporary, isInvoiceNotice, isPaymentCheck, checkPayment } = {}) {
+export function telegramDialog(call, username, demo, navigation = new Map(), { courseFlow, paidDemo, media = new Map(), release = false, localApi = false, learning = false, retireTemporary, isInvoiceNotice, isPaymentCheck, checkPayment, traceOwnerEvent } = {}) {
   const cachedVideos = new Map();
 
   async function retire(chat, messageId, wasPaid = false) {
@@ -283,7 +303,10 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
       let acknowledged = false;
       const notice = learning && isInvoiceNotice?.(chat, query.message.message_id, query.data) === true;
       if ((navigation.get(chat) !== query.message.message_id || !query.message.message_id) && !notice) {
-        answer.text = "Откройте актуальное меню командой /start.";
+        if (learning && ['demo','demo:about'].includes(query.data)) {
+          traceOwnerEvent?.(chat, 'stale_free', query.message.message_id);
+          answer.text = "Это старое меню. Отправьте /start и откройте урок из актуального меню.";
+        } else answer.text = "Откройте актуальное меню командой /start.";
       } else if (typeof query.data !== "string" || textActions.has(query.data) ||
         (learning && (query.data === "input" || query.data.startsWith("telegram:")))) {
         answer.text = "Эта кнопка недоступна. Откройте меню командой /start.";
@@ -298,6 +321,7 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
           }
           const content = !release && query.data === "demo" ? demoScreen : await getScreen(chat, query.data, undefined,
             { user: query.from, updateId: update.update_id, chatType: "private", chat: { id: chat, type: "private" } });
+          if (learning && ['demo','demo:about'].includes(query.data) && content) traceOwnerEvent?.(chat, 'open_free', query.message.message_id);
           const hasMedia = query.message.video || query.message.document || navigation.clip?.(chat);
           const asset = content?.clip && media.get(content.clip);
           if (learning && content?.restricted && query.message.has_protected_content !== true) {
@@ -315,9 +339,7 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
             let visible;
             let delivered = true;
             try {
-              const existingMedia = query.message.video || query.message.document;
-              visible = await showVideo(chat, learning && !existingMedia ? null : query.message, content);
-
+              visible = await showVideo(chat, query.message, content);
             } catch (error) {
               if (!release || ![0, 400, 413].includes(error.status) || error.notModified) throw error;
               delivered = false;
@@ -325,14 +347,11 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
                 reply_markup: { inline_keyboard: [[{ text: "Попробовать снова", callback_data: query.data }], ...goBack.inline_keyboard] } });
             }
             if (delivered && (content.restricted || content.clip === "paid") && visible?.has_protected_content !== true) {
-              await retire(chat, visible?.message_id ?? query.message.message_id, true);
+              await retire(chat, query.message.message_id, true);
               navigation.delete(chat);
               const text = "Telegram не подтвердил защиту материала. Откройте курс, чтобы повторить.";
               if (acknowledged) await sendText(chat, { text, reply_markup: goBack });
               else answer.text = release ? text : "Telegram не подтвердил защиту видео. Откройте /course, чтобы повторить.";
-            } else if (delivered && learning && !(query.message.video || query.message.document)) {
-              await activate(chat, visible);
-              if (visible?.message_id > 0) navigation.markClip?.(chat, visible.message_id, content.restricted || content.clip === "paid" ? "paid" : "demo");
             }
           } else if (content?.entities && (query.message.rich_message || query.message.video || query.message.document)) {
             await sendText(chat, content);
@@ -628,7 +647,7 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
       return call(method, params, timeout);
     } : call;
     const restrictedCall = learning ? ownerScreenDiagnostics(allowedCall, ownerIds) : allowedCall;
-    const handle = telegramDialog(restrictedCall, bot.username, new Blob([payload], { type: "video/mp4" }), navigation, { courseFlow, paidDemo, media, release, localApi, learning, retireTemporary: learningApp?.outbox.retireTemporary, isInvoiceNotice: learningApp?.isInvoiceNotice, isPaymentCheck: learningApp?.isPaymentCheck, checkPayment: learningApp?.checkPayment });
+    const handle = telegramDialog(restrictedCall, bot.username, new Blob([payload], { type: "video/mp4" }), navigation, { courseFlow, paidDemo, media, release, localApi, learning, retireTemporary: learningApp?.outbox.retireTemporary, isInvoiceNotice: learningApp?.isInvoiceNotice, isPaymentCheck: learningApp?.isPaymentCheck, checkPayment: learningApp?.checkPayment, traceOwnerEvent: restrictedCall.trace });
     const demoCall = (method, params, timeout) => {
       const recipient = params instanceof FormData ? params.get("chat_id") : params?.chat_id;
       if (recipient != null && String(recipient) !== demoId) throw new Error("Предпросмотр ограничен одним чатом.");
