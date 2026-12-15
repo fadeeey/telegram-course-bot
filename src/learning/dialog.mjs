@@ -357,7 +357,7 @@ export function createLearningDialog(store, {
           if (result) return result;
         }
         if (action.startsWith("telegram:")) return;
-        return base(args) ?? (action === "input" && args.form ? screen("Выберите действие в меню.", [menu, help]) : undefined);
+        return base(args);
       } catch (error) {
         if (!(error instanceof LearningError) && !Object.hasOwn(errors, error.code)) throw error;
         if (["order_inactive", "buyer_role_required", "buyer_role_changed"].includes(error.code)) {

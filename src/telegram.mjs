@@ -36,6 +36,42 @@ const screens = {
   demo_done: { text: "Демоурок завершён. Можно открыть «Мой курс» или вернуться к меню.", reply_markup: afterDemo },
 };
 
+// Use the existing protected runtime log, and never write message contents or identities.
+export function ownerScreenDiagnostics(call, ownerIds, log = console.log, now = () => new Date()) {
+  const write = data => { try { log(JSON.stringify({ ...data, time: now().toISOString() })); } catch { /* Diagnostics cannot affect delivery. */ } };
+  const owner = id => Number.isSafeInteger(id) && ownerIds.has(id);
+  const trace = (id, event, messageId) => {
+    if (owner(id) && ['stale_free', 'open_free'].includes(event) && Number.isSafeInteger(messageId) && messageId > 0)
+      write({ event, message_id: messageId });
+  };
+  const wrapped = async (method, params, timeout) => {
+    const field = key => params instanceof FormData ? params.get(key) : params?.[key];
+    const chat = Number(field('chat_id'));
+    let media = field('media');
+    if (typeof media === 'string') { try { media = JSON.parse(media); } catch { media = undefined; } }
+    const isVideo = method === 'sendVideo' || (method === 'editMessageMedia' && media?.type === 'video');
+    let result;
+    try { result = await call(method, params, timeout); }
+    catch (error) {
+      if (isVideo && owner(chat)) {
+        const id = Number(field('message_id'));
+        write({event:'owner_video',source:method === 'sendVideo' ? 'send' : 'edit',outcome:'failure', ...(Number.isSafeInteger(id) && id > 0 ? {message_id:id} : {})});
+      }
+      throw error;
+    }
+    if (!owner(chat) || result?.chat?.type !== 'private' || result.chat.id !== chat || !Number.isSafeInteger(result.message_id) || result.message_id <= 0) return result;
+    if (isVideo) write({event:'owner_video',source:method === 'sendVideo' ? 'send' : 'edit',outcome:'success',message_id:result.message_id});
+    if (!['sendMessage', 'editMessageText'].includes(method) || params instanceof FormData) return result;
+    const body = typeof params.text === 'string' ? params.text :
+      Array.isArray(params.rich_message?.blocks) ? params.rich_message.blocks.map(block => typeof block?.text === 'string' ? block.text : '').join('') : '';
+    write({ event: 'owner_text_screen', message_id: result.message_id,
+      source: method === 'sendMessage' ? 'send' : 'edit', generic_menu: body.includes('Выберите действие в меню.') });
+    return result;
+  };
+  wrapped.trace = trace;
+  return wrapped;
+}
+
 class TelegramError extends Error {
   constructor(status, retryAfter, description) {
     super(status ? "Telegram API: HTTP " + status : "Запрос к Telegram не завершился.");
@@ -107,7 +143,7 @@ export function openNavigation(file, botId) {
   };
 }
 
-export function telegramDialog(call, username, demo, navigation = new Map(), { courseFlow, paidDemo, media = new Map(), release = false, localApi = false, learning = false, retireTemporary, isInvoiceNotice, isPaymentCheck, checkPayment } = {}) {
+export function telegramDialog(call, username, demo, navigation = new Map(), { courseFlow, paidDemo, media = new Map(), release = false, localApi = false, learning = false, retireTemporary, isInvoiceNotice, isPaymentCheck, checkPayment, traceOwnerEvent } = {}) {
   const cachedVideos = new Map();
 
   async function retire(chat, messageId, wasPaid = false) {
@@ -267,7 +303,10 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
       let acknowledged = false;
       const notice = learning && isInvoiceNotice?.(chat, query.message.message_id, query.data) === true;
       if ((navigation.get(chat) !== query.message.message_id || !query.message.message_id) && !notice) {
-        answer.text = "Откройте актуальное меню командой /start.";
+        if (learning && ['demo','demo:about'].includes(query.data)) {
+          traceOwnerEvent?.(chat, 'stale_free', query.message.message_id);
+          answer.text = "Это старое меню. Отправьте /start и откройте урок из актуального меню.";
+        } else answer.text = "Откройте актуальное меню командой /start.";
       } else if (typeof query.data !== "string" || textActions.has(query.data) ||
         (learning && (query.data === "input" || query.data.startsWith("telegram:")))) {
         answer.text = "Эта кнопка недоступна. Откройте меню командой /start.";
@@ -282,6 +321,7 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
           }
           const content = !release && query.data === "demo" ? demoScreen : await getScreen(chat, query.data, undefined,
             { user: query.from, updateId: update.update_id, chatType: "private", chat: { id: chat, type: "private" } });
+          if (learning && ['demo','demo:about'].includes(query.data) && content) traceOwnerEvent?.(chat, 'open_free', query.message.message_id);
           const hasMedia = query.message.video || query.message.document || navigation.clip?.(chat);
           const asset = content?.clip && media.get(content.clip);
           if (learning && content?.restricted && query.message.has_protected_content !== true) {
@@ -529,12 +569,12 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
   let learningApp;
   let paymentServer, closePaymentServer;
   let stopWorker;
-  let demoApp, demoNavigation, stopDemoWorker, health, updateQueue;
+  let demoApp, demoNavigation, stopDemoWorker, health, updateQueue, ownerIds = new Set();
   try {
     if (learning) {
       const { createLearningApplication } = await import("./learning/app.mjs");
       const adminIds = new Set((process.env.LEARNING_ADMIN_IDS || "").split(",").map((value) => Number(value.trim())).filter((id) => Number.isSafeInteger(id) && id > 0));
-      const ownerIds = learningOwnerIds(process.env.LEARNING_OWNER_IDS);
+      ownerIds = learningOwnerIds(process.env.LEARNING_OWNER_IDS);
       const notifications = learningNotificationSettings(process.env.LEARNING_REMINDERS);
       const secret = process.env.LEARNING_SECRET;
       if (!/^[a-f0-9]{64}$/i.test(secret ?? "")) throw new Error("Нужны 32 случайных байта в hex в LEARNING_SECRET.");
@@ -601,12 +641,13 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
         return { text: "Сервис курса временно недоступен. Попробуйте открыть «Мой курс» чуть позже.", reply_markup: goBack };
       }
     } : courseStore && telegramCourse(courseStore, bot.username, author, { release: preview, media, price: coursePrice });
-    const restrictedCall = liveTest ? (method, params, timeout) => {
+    const allowedCall = liveTest ? (method, params, timeout) => {
       const recipient = params instanceof FormData ? params.get("chat_id") : params?.chat_id;
       if (recipient != null && String(recipient) !== String(liveTest.id)) throw new Error("Реальная оплата ограничена одним чатом.");
       return call(method, params, timeout);
     } : call;
-    const handle = telegramDialog(restrictedCall, bot.username, new Blob([payload], { type: "video/mp4" }), navigation, { courseFlow, paidDemo, media, release, localApi, learning, retireTemporary: learningApp?.outbox.retireTemporary, isInvoiceNotice: learningApp?.isInvoiceNotice, isPaymentCheck: learningApp?.isPaymentCheck, checkPayment: learningApp?.checkPayment });
+    const restrictedCall = learning ? ownerScreenDiagnostics(allowedCall, ownerIds) : allowedCall;
+    const handle = telegramDialog(restrictedCall, bot.username, new Blob([payload], { type: "video/mp4" }), navigation, { courseFlow, paidDemo, media, release, localApi, learning, retireTemporary: learningApp?.outbox.retireTemporary, isInvoiceNotice: learningApp?.isInvoiceNotice, isPaymentCheck: learningApp?.isPaymentCheck, checkPayment: learningApp?.checkPayment, traceOwnerEvent: restrictedCall.trace });
     const demoCall = (method, params, timeout) => {
       const recipient = params instanceof FormData ? params.get("chat_id") : params?.chat_id;
       if (recipient != null && String(recipient) !== demoId) throw new Error("Предпросмотр ограничен одним чатом.");
