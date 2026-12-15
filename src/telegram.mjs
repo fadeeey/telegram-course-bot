@@ -143,19 +143,19 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
     }
   }
 
-  async function sendText(chat, { text, reply_markup, persistent }) {
-    const sent = await call("sendMessage", { chat_id: chat, text, reply_markup,
+  async function sendText(chat, { text, reply_markup, persistent, entities }) {
+    const sent = await call("sendMessage", { chat_id: chat, text, reply_markup, ...(entities ? { entities } : {}),
       ...(courseFlow ? { protect_content: true } : {}) });
     if (!persistent) await activate(chat, sent);
   }
 
-  function editScreen(chat, message, { text, reply_markup }) {
+  function editScreen(chat, message, { text, reply_markup, entities }) {
     const target = { chat_id: chat, message_id: message.message_id, reply_markup };
     if (message.video || message.document) return call("editMessageCaption", { ...target, caption: text });
     if (message.rich_message) {
       return call("editMessageText", { ...target, rich_message: { blocks: [{ type: "paragraph", text }] } });
     }
-    return call("editMessageText", { ...target, text });
+    return call("editMessageText", { ...target, text, ...(entities ? { entities } : {}) });
   }
 
   async function showVideo(chat, message, { clip, text: caption, reply_markup, restricted }) {
@@ -308,6 +308,8 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
               if (acknowledged) await sendText(chat, { text, reply_markup: goBack });
               else answer.text = release ? text : "Telegram не подтвердил защиту видео. Откройте /course, чтобы повторить.";
             }
+          } else if (content?.entities && (query.message.rich_message || query.message.video || query.message.document)) {
+            await sendText(chat, content);
           } else if (release && content && hasMedia) {
             await sendText(chat, content);
           } else if (content?.hidePaid && (query.message.video || query.message.document || navigation.clip?.(chat) === "paid")) {

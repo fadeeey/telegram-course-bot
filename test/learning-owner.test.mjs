@@ -54,3 +54,25 @@ test('owner statistics separate paid and free access, format headings and naviga
   assert.match(h('owner:home').text,/Панель владельца/); assert.equal(h('owner:home').entities,undefined);
   assert.match(a.handle(98,'owner:stats:funnel:0',undefined,ctx(98)).text,/только владельцу/);
 });
+
+test('statistics entities reach Telegram on send and edit and disappear on return',async t=>{
+  const {telegramDialog,openNavigation}=await import('../src/telegram.mjs'); const app=setup(t),navigation=openNavigation(':memory:',5);t.after(()=>navigation.close());
+  const requests=[]; let visible; const call=async(method,body)=>{requests.push({method,body});if(method==='sendMessage'){visible={chat:{id:99,type:'private'},message_id:123,text:body.text,reply_markup:body.reply_markup};return visible;}if(method==='editMessageText'){visible={...visible,text:body.text,reply_markup:body.reply_markup};return visible;}return true;};
+  const flow=(id,action,input,context)=>app.handle(id,action==='start'?'owner:stats':action,input,context);
+  const handle=telegramDialog(call,'FixtureBot',new Blob(),navigation,{courseFlow:flow,learning:true,release:true});
+  await handle({message:{chat:{id:99,type:'private'},from:{id:99},text:'/start'}});
+  let request=requests.find(x=>x.method==='sendMessage').body;
+  assert.equal(request.text.slice(request.entities[0].offset,request.entities[0].offset+request.entities[0].length),'📊 Статистика за всё время');
+  assert.match(request.text.slice(request.entities[1].offset,request.entities[1].offset+request.entities[1].length),/₽/);
+  await handle({callback_query:{id:'q',from:{id:99},message:visible,data:'owner:stats:funnel:0'}});
+  request=requests.filter(x=>x.method==='editMessageText').at(-1).body;assert.equal(request.text.slice(request.entities[0].offset,request.entities[0].offset+request.entities[0].length),'Воронка');
+  await handle({callback_query:{id:'q2',from:{id:99},message:visible,data:'owner:home'}});
+  request=requests.filter(x=>x.method==='editMessageText').at(-1).body; assert.match(request.text,/Панель владельца/); assert.equal(request.entities,undefined);
+});
+
+test('statistics use readable system labels and historical funnel wording',t=>{
+  const a=setup(t),h=action=>a.handle(99,action,undefined,ctx(99));
+  a.store.observe({id:41}); a.store.observe({id:42}); a.store.run("UPDATE accounts SET source='telegram' WHERE id=42");
+  assert.match(h('owner:stats:source:0').text,/Прямой вход/); assert.match(h('owner:stats:source:0').text,/Telegram/);
+  assert.match(h('owner:stats:funnel:0').text,/историческим событиям/);
+});
