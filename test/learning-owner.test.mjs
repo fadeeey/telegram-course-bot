@@ -42,3 +42,37 @@ test('Telegram verifies sender identity for owner commands and callbacks',async 
   await handle({message:{chat:{id:99,type:'private'},from:{id:99},text:'/admin'}});assert.match(visible.text,/Панель владельца/);
   await handle({callback_query:{id:'q',from:{id:98},message:visible,data:'owner:grant'}});assert.equal(app.store.one('SELECT kind FROM learning_forms WHERE account_id=99'),undefined);
 });
+
+test('owner statistics separate paid and free access, format headings and navigate details',t=>{
+  const a=setup(t),h=action=>a.handle(99,action,undefined,ctx(99));
+  a.store.observe({id:5}); const order=a.store.checkout(5,{buyerRole:'athlete'}); a.store.pay(5,order.id);
+  a.grants.grant(99,123,'athlete');
+  const overview=h('owner:stats'); assert.match(overview.text,/Оплаченные заказы: 1/); assert.match(overview.text,/Ручные: 1/); assert.match(overview.text,/По промокоду: 0/);
+  for(const entity of overview.entities) assert.ok(overview.text.slice(entity.offset,entity.offset+entity.length).length>0);
+  assert.match(h(cb(overview,'owner:stats:funnel:')).text,/Уникальные аккаунты/);
+  assert.match(h(cb(overview,'owner:stats:reasons:')).text,/данных нет/);
+  assert.match(h('owner:home').text,/Панель владельца/); assert.equal(h('owner:home').entities,undefined);
+  assert.match(a.handle(98,'owner:stats:funnel:0',undefined,ctx(98)).text,/только владельцу/);
+});
+
+test('statistics entities reach Telegram on send and edit and disappear on return',async t=>{
+  const {telegramDialog,openNavigation}=await import('../src/telegram.mjs'); const app=setup(t),navigation=openNavigation(':memory:',5);t.after(()=>navigation.close());
+  const requests=[]; let visible; const call=async(method,body)=>{requests.push({method,body});if(method==='sendMessage'){visible={chat:{id:99,type:'private'},message_id:123,text:body.text,reply_markup:body.reply_markup};return visible;}if(method==='editMessageText'){visible={...visible,text:body.text,reply_markup:body.reply_markup};return visible;}return true;};
+  const flow=(id,action,input,context)=>app.handle(id,action==='start'?'owner:stats':action,input,context);
+  const handle=telegramDialog(call,'FixtureBot',new Blob(),navigation,{courseFlow:flow,learning:true,release:true});
+  await handle({message:{chat:{id:99,type:'private'},from:{id:99},text:'/start'}});
+  let request=requests.find(x=>x.method==='sendMessage').body;
+  assert.equal(request.text.slice(request.entities[0].offset,request.entities[0].offset+request.entities[0].length),'📊 Статистика за всё время');
+  assert.match(request.text.slice(request.entities[1].offset,request.entities[1].offset+request.entities[1].length),/₽/);
+  await handle({callback_query:{id:'q',from:{id:99},message:visible,data:'owner:stats:funnel:0'}});
+  request=requests.filter(x=>x.method==='editMessageText').at(-1).body;assert.equal(request.text.slice(request.entities[0].offset,request.entities[0].offset+request.entities[0].length),'Воронка');
+  await handle({callback_query:{id:'q2',from:{id:99},message:visible,data:'owner:home'}});
+  request=requests.filter(x=>x.method==='editMessageText').at(-1).body; assert.match(request.text,/Панель владельца/); assert.equal(request.entities,undefined);
+});
+
+test('statistics use readable system labels and historical funnel wording',t=>{
+  const a=setup(t),h=action=>a.handle(99,action,undefined,ctx(99));
+  a.store.observe({id:41}); a.store.observe({id:42}); a.store.run("UPDATE accounts SET source='telegram' WHERE id=42");
+  assert.match(h('owner:stats:source:0').text,/Прямой вход/); assert.match(h('owner:stats:source:0').text,/Telegram/);
+  assert.match(h('owner:stats:funnel:0').text,/историческим событиям/);
+});
