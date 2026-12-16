@@ -50,11 +50,11 @@ export function purchaseCompleteScreen(store, member, remindersEnabled = false) 
   if (member.buyer_role === 'parent' && (!store.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='family_links'") || !store.one('SELECT 1 FROM family_links WHERE enrollment_id=? AND active=1',member.id))) {
     return screen("Выберите, как проходить курс. Если пригласите спортсмена позже, он продолжит с сохранённого общего прогресса. При приглашении вам будут доступны для чтения все шесть блоков." + reminder,
       [button('📱 Вместе на этом телефоне','family-choose:shared','primary')],
-      [button('👤 Пригласить спортсмена','family-choose:invite')], [button('📚 Открыть курс','course')], [menu]);
+      [button('👤 Пригласить спортсмена','family-choose:invite')], [button('📚 Открыть курс','course')], [button('✨ Как получить максимум','course-tips')], [menu]);
   }
   return screen("Что дальше?\nРоль вашего аккаунта: " + roleNames[member.buyer_role] + "." + reminder,
     [button('▶️ Открыть курс', member.buyer_role === 'athlete' ? 'block:' + store.curriculum(member.id).lessons[0].id : 'course', 'primary')],
-    member.buyer_role === 'athlete' && [button('👨‍👩‍👧 Пригласить родителя','family:purchase')], [button('📄 Подтверждения','receipts'), menu]);
+    member.buyer_role === 'athlete' && [button('👨‍👩‍👧 Пригласить родителя','family:purchase')], [button('✨ Как получить максимум','course-tips')], [button('📄 Подтверждения','receipts'), menu]);
 }
 
 export function createLearningDialog(store, {
@@ -217,6 +217,11 @@ export function createLearningDialog(store, {
       }
       case "id":
         return screen("ID вашего аккаунта: " + id, [menu]);
+      case "course-tips": {
+        const member=access(id);
+        return screen("✨ Как получить максимум\n\nСмотрите уроки по порядку, пробуйте упражнения на тренировках и возвращайтесь к материалам. Расписание помогает боту предложить напоминание рядом с тренировкой. Его можно настроить сейчас или позже; напоминания можно изменить или выключить в настройках.",
+          member && ['athlete','shared'].includes(member.role) && [button('📅 Настроить расписание','training')], [button('Позже',member?'course':'start')], [button('⚙️ Настройки','settings')]);
+      }
       case "help":
         return screen("Начать можно с бесплатного урока. В «Правилах курса» описаны задания и доступ к блокам.", [rules, menu]);
     }

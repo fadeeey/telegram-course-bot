@@ -281,7 +281,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       !access && user?.audience === "adult" && (marketingEnabled || user.marketing) && [button(user.marketing ? "Отключить напоминания о курсе" : "Напомнить о курсе", user.marketing ? "marketing:off" : "marketing:ask")],
       ownsParentOrder && [button("Мой заказ", "my-order")],
       access && (access.role === "parent" || access.buyer_id === id) && access.role !== "locked" && [button("👨‍👩‍👧 Семейный доступ", "family")],
-      [button("Правила курса", "rules-settings")],
+      [button("Правила курса", "rules-settings"), button("✨ Как получить максимум", "course-tips")],
       [button("Подтверждения", "receipts"), button("Мои данные", "privacy")], [menu]);
   }
   function prefs(id) {

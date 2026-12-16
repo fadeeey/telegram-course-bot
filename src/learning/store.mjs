@@ -64,6 +64,12 @@ export function openLearningStore(path, { now = Date.now, secret, config = {} } 
       db.exec(`ALTER TABLE promo_codes ADD COLUMN percent INTEGER CHECK (percent BETWEEN 1 AND 100);
         INSERT INTO learning_schema VALUES (5);`);
     }
+    if (!one("SELECT version FROM learning_schema WHERE version=6")) {
+      db.exec(`ALTER TABLE promo_codes ADD COLUMN unlimited INTEGER NOT NULL DEFAULT 0 CHECK(unlimited IN (0,1));
+        ALTER TABLE promo_codes ADD COLUMN description TEXT;
+        ALTER TABLE promo_codes ADD COLUMN fixed_amount INTEGER;
+        INSERT INTO learning_schema VALUES (6);`);
+    }
     run("INSERT OR IGNORE INTO learning_receipts SELECT 'payment:' || o.id,o.buyer_id,'payment',o.id,COALESCE(o.paid_at,o.created_at) FROM orders o WHERE o.status='paid'");
     const ids = config.lessons.map(lesson => lesson.id);
     if (!ids.length || ids.some(id => typeof id !== 'string' || !id) || new Set(ids).size !== ids.length || !Number.isSafeInteger(config.pauseMs) || config.pauseMs < 0) fail('invalid_catalog');
@@ -112,9 +118,9 @@ export function openLearningStore(path, { now = Date.now, secret, config = {} } 
     for (const order of expired) transitionOrder(order, 'expired');
     return {changes:expired.length};
   });
-  const createPromo = ({ code, campaign, limit = 1, expiresAt = null, buyerId = null, kind = 'single', percent = null }) => {
-    if (typeof code !== 'string' || !code.trim() || !campaign || !Number.isSafeInteger(limit) || limit < 1 || !['single','group'].includes(kind) || (kind === 'single' && limit !== 1) || (percent !== null && (!Number.isInteger(percent) || percent < 1 || percent > 100)) || (buyerId !== null && (!Number.isSafeInteger(buyerId) || buyerId <= 0)) || (expiresAt !== null && (!Number.isSafeInteger(expiresAt) || expiresAt <= now()))) fail('invalid_promo');
-    const id = randomUUID(); run('INSERT INTO promo_codes(id,hash,campaign,kind,use_limit,expires_at,buyer_id,percent) VALUES(?,?,?,?,?,?,?,?)', id, hash(code), campaign, kind, limit, expiresAt, buyerId, percent); return id;
+  const createPromo = ({ code, campaign, limit = 1, expiresAt = null, buyerId = null, kind = 'single', percent = null, unlimited = false, description = null, fixedAmount = null }) => {
+    if (typeof unlimited !== 'boolean' || (unlimited && kind !== 'group') || (description !== null && (typeof description !== 'string' || description.length > 500)) || (fixedAmount !== null && (fixedAmount !== 299900 || percent !== null)) || typeof code !== 'string' || !code.trim() || !campaign || !Number.isSafeInteger(limit) || limit < 1 || !['single','group'].includes(kind) || (kind === 'single' && limit !== 1) || (percent !== null && (!Number.isInteger(percent) || percent < 1 || percent > 100)) || (buyerId !== null && (!Number.isSafeInteger(buyerId) || buyerId <= 0)) || (expiresAt !== null && (!Number.isSafeInteger(expiresAt) || expiresAt <= now()))) fail('invalid_promo');
+    const id = randomUUID(); run('INSERT INTO promo_codes(id,hash,campaign,kind,use_limit,expires_at,buyer_id,percent,unlimited,description,fixed_amount) VALUES(?,?,?,?,?,?,?,?,?,?,?)', id, hash(code), campaign, kind, limit, expiresAt, buyerId, percent, Number(unlimited), description, fixedAmount); return id;
   };
   const promoUses = (promoId, excludeId = '') => {
     const providerExists = one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='learning_provider_invoices'");
@@ -124,10 +130,10 @@ export function openLearningStore(path, { now = Date.now, secret, config = {} } 
   const promo = (buyerId, code) => {
     const p = one('SELECT * FROM promo_codes WHERE hash=?', hash(code));
     if (!p || p.revoked || (p.expires_at !== null && p.expires_at <= now()) || (p.buyer_id !== null && p.buyer_id !== buyerId)) fail('invalid_promo');
-    if (p.percent !== null && one("SELECT 1 FROM orders WHERE promo_id=? AND buyer_id=? AND status IN ('paid','refunded','granted','revoked')", p.id, buyerId)) fail('invalid_promo');
-    if (promoUses(p.id) >= p.use_limit) fail('promo_exhausted'); return p;
+    if ((p.percent !== null || p.fixed_amount !== null) && one("SELECT 1 FROM orders WHERE promo_id=? AND buyer_id=? AND status IN ('paid','refunded','granted','revoked')", p.id, buyerId)) fail('invalid_promo');
+    if (!p.unlimited && promoUses(p.id) >= p.use_limit) fail('promo_exhausted'); return p;
   };
-  const snapshotFor = p => { const value = { amount: p ? (p.percent === null ? config.amdPrice : Math.round(config.standardPrice * (100 - p.percent) / 100)) : config.standardPrice, category: p ? (p.percent === null ? 'amd' : 'promotion') : 'standard', campaign: p?.campaign ?? null, promo_id: p?.id ?? null, tariff_version: config.tariffVersion }; return { ...value, snapshot: createHmac('sha256', secret).update(JSON.stringify(value)).digest('hex') }; };
+  const snapshotFor = p => { const value = { amount: p ? (p.percent === null ? (p.fixed_amount ?? config.amdPrice) : Math.round(config.standardPrice * (100 - p.percent) / 100)) : config.standardPrice, category: p ? (p.percent === null ? 'amd' : 'promotion') : 'standard', campaign: p?.campaign ?? null, promo_id: p?.id ?? null, tariff_version: config.tariffVersion }; return { ...value, snapshot: createHmac('sha256', secret).update(JSON.stringify(value)).digest('hex') }; };
   const checkBuyer = (buyerId) => {
     if (!account(buyerId) || account(buyerId).deleted_at != null) fail('account_required');
   };
@@ -206,11 +212,11 @@ export function openLearningStore(path, { now = Date.now, secret, config = {} } 
     if (!validBuyerRole(order.buyer_role)) fail("buyer_role_required");
     if (expectedRole && order.buyer_role !== expectedRole) fail("buyer_role_changed");
     if (joined(buyerId)) fail('athlete_already_joined');
-    if (order.promo_id && one("SELECT 1 FROM promo_codes p JOIN orders prior ON prior.promo_id=p.id WHERE p.id=? AND p.percent IS NOT NULL AND prior.buyer_id=? AND prior.id<>? AND prior.status IN ('paid','refunded','granted','revoked')", order.promo_id, buyerId, order.id)) fail('invalid_promo');
+    if (order.promo_id && one("SELECT 1 FROM promo_codes p JOIN orders prior ON prior.promo_id=p.id WHERE p.id=? AND (p.percent IS NOT NULL OR p.fixed_amount IS NOT NULL) AND prior.buyer_id=? AND prior.id<>? AND prior.status IN ('paid','refunded','granted','revoked')", order.promo_id, buyerId, order.id)) fail('invalid_promo');
     if (order.status === 'expired' && order.promo_id) {
-      const p = one('SELECT use_limit FROM promo_codes WHERE id=?', order.promo_id);
+      const p = one('SELECT use_limit,unlimited FROM promo_codes WHERE id=?', order.promo_id);
       const used = promoUses(order.promo_id, order.id);
-      if (!p || used >= p.use_limit) fail('promo_exhausted');
+      if (!p || (!p.unlimited && used >= p.use_limit)) fail('promo_exhausted');
     }
     if (one('SELECT * FROM payments WHERE id=?', `${config.environment}:${paymentId}`)) fail('payment_conflict');
     const id = randomUUID();
