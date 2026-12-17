@@ -7,6 +7,7 @@ export function validateLiveTest(c, env) {
   let terminal;
   try { terminal = new URL(env.PAYKEEPER_TERMINAL_URL); } catch { throw new Error('Проверьте настройки реального платёжного теста.'); }
   if (c?.environment !== 'staging' || c.courseMode !== 'learning' || c.paymentMode !== 'paykeeper-live-test' ||
+      (env.LEARNING_PAYKEEPER_SBP !== undefined && env.LEARNING_PAYKEEPER_SBP !== '1') ||
       (guest !== undefined && (!/^[1-9]\d{0,14}$/.test(guest) || !Number.isSafeInteger(Number(guest)) || guest === id || c.bot?.username?.toLowerCase() !== 'mycoursetestroombot')) ||
       (tester !== undefined && (!validId(tester) || tester === id || tester === guest ||
         c.bot?.username?.toLowerCase() !== 'mycoursetestroombot')) ||
