@@ -564,7 +564,7 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
     username, previewId: demoId, previewMethod: process.env.PAYKEEPER_DEMO_PREVIEW_METHOD });
   const privateNamespace = privateSandboxNamespace({ paymentMode: process.env.LEARNING_PAYMENT_MODE, courseMode: process.env.TELEGRAM_COURSE_MODE || "off", previewId: demoId, previewMethod: process.env.PAYKEEPER_DEMO_PREVIEW_METHOD, terminalMode: process.env.PAYKEEPER_TERMINAL_MODE, terminal: process.env.PAYKEEPER_TERMINAL_URL, login: process.env.PAYKEEPER_API_LOGIN, password: process.env.PAYKEEPER_API_PASSWORD, confirmed: process.env.PAYKEEPER_SANDBOX_CONFIRMED, pstype: process.env.PAYKEEPER_SANDBOX_PSTYPE });
   const liveTest = contract?.paymentMode === "paykeeper-live-test" ? validateLiveTest(contract, process.env) : undefined;
-  if (!liveTest && (process.env.PAYKEEPER_LIVE_TEST_RUN_ID !== undefined || process.env.PAYKEEPER_LIVE_TEST_GUEST_ID !== undefined)) throw new Error("Проверьте настройки реального платёжного теста.");
+  if (!liveTest && (process.env.PAYKEEPER_LIVE_TEST_RUN_ID !== undefined || process.env.PAYKEEPER_LIVE_TEST_GUEST_ID !== undefined || process.env.PAYKEEPER_LIVE_TEST_SECOND_TESTER_ID !== undefined)) throw new Error("Проверьте настройки реального платёжного теста.");
   const live = contract?.paymentMode === "paykeeper-live" ? validateLive(contract, process.env) : undefined;
   if (!live && process.env.PAYKEEPER_LIVE_CONFIRMED !== undefined) throw new Error("Проверьте настройки реальной оплаты.");
   const fiscalProfile = sandboxFiscalProfile(process.env.PAYKEEPER_FISCAL_PROFILE, Boolean(privateNamespace || liveTest || live));
@@ -604,6 +604,8 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
   }
   mkdirSync(dirname(stateFile), { recursive: true, mode: 0o700 });
   const stateDir = dirname(stateFile);
+  const liveTesterIds = liveTest ? new Set([liveTest.id]) : undefined;
+  if (liveTest?.testerId !== undefined) liveTesterIds.add(liveTest.testerId);
   const liveNamespace = liveTest ? "paykeeper-live-test-v1-" + createHash("sha256").update(`${bot.id}:${liveTest.id}:${liveTest.origin}`).digest("hex") : undefined;
   const runNamespace = liveTest?.runId !== undefined ? "paykeeper-live-test-run-v1-" + createHash("sha256").update(JSON.stringify([liveNamespace, liveTest.runId])).digest("hex") : liveNamespace;
   const productionNamespace = live ? "paykeeper-live-v1-" + createHash("sha256").update(`${bot.id}:${live.origin}`).digest("hex") : undefined;
@@ -642,7 +644,7 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
         const { paykeeperLearningLiveTestClient } = await import("./paykeeper.mjs");
         const terminal = process.env.PAYKEEPER_TERMINAL_URL;
         const client = paykeeperLearningLiveTestClient({ terminal, login: process.env.PAYKEEPER_API_LOGIN, password: process.env.PAYKEEPER_API_PASSWORD, botUsername: bot.username, timeZone: process.env.PAYKEEPER_TIMEZONE, fiscalProfile });
-        payment = { mode: "paykeeper-live-test", method: "", terminal, client, fiscalProfile, allowedOwner: liveTest.id };
+        payment = { mode: "paykeeper-live-test", method: "", terminal, client, fiscalProfile, allowedOwner: liveTest.id, additionalAllowedOwner: liveTest.testerId };
         config = { environment: "paykeeper-live-test", standardPrice: 10000, amdPrice: 10000 };
       } else if (process.env.LEARNING_PAYMENT_MODE && !simulatedPayment) {
         const { paykeeperLearningSandboxClient } = await import("./paykeeper.mjs");
@@ -691,7 +693,7 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
     } : courseStore && telegramCourse(courseStore, bot.username, author, { release: preview, media, price: coursePrice });
     const allowedCall = liveTest ? (method, params, timeout) => {
       const recipient = params instanceof FormData ? params.get("chat_id") : params?.chat_id;
-      if (recipient != null && String(recipient) !== String(liveTest.id)) throw new Error("Реальная оплата ограничена одним чатом.");
+      if (recipient != null && !liveTesterIds.has(Number(recipient))) throw new Error("Реальная оплата доступна только участникам теста.");
       return call(method, params, timeout);
     } : call;
     const restrictedCall = learning ? ownerScreenDiagnostics(allowedCall, ownerIds) : allowedCall;
@@ -704,7 +706,7 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
     const demoHandle = demoApp && telegramDialog(demoCall, bot.username, new Blob([payload], { type: "video/mp4" }), demoNavigation, {
       courseFlow: demoApp.handle, media, release: true, localApi, learning: true, retireTemporary: demoApp.outbox.retireTemporary, isInvoiceNotice: demoApp.isInvoiceNotice, isPaymentCheck: demoApp.isPaymentCheck, checkPayment: demoApp.checkPayment,
     });
-    const allowedLiveUpdate = update => privateUpdateFor(update, liveTest.id) ||
+    const allowedLiveUpdate = update => [...liveTesterIds].some(id => privateUpdateFor(update, id)) ||
       (liveTest.guestId !== undefined && privateUpdateFor(update, liveTest.guestId));
     const guestNavigation = new Map();
     const queueStateFile = liveTest ? join(liveQueueDir, "telegram-offset.json") : live ? join(learningStateDir, "telegram-offset.json") : stateFile;

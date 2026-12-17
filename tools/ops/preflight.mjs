@@ -18,7 +18,7 @@ export async function preflight({ image, registry, contractFile, contentDir, env
     const env = parseEnv(await readFile(secretFile, 'utf8'));
     if (contract.paymentMode === 'paykeeper-live-test') validateLiveTest(contract, env);
     else if (contract.paymentMode === 'paykeeper-live') (await import('../../src/runtime/live.mjs')).validateLive(contract, env);
-    else if ((env.PAYKEEPER_LIVE_TEST_RUN_ID !== undefined || env.PAYKEEPER_LIVE_TEST_GUEST_ID !== undefined)) throw Error('live payment run is not allowed in this mode');
+    else if ((env.PAYKEEPER_LIVE_TEST_RUN_ID !== undefined || env.PAYKEEPER_LIVE_TEST_GUEST_ID !== undefined || env.PAYKEEPER_LIVE_TEST_SECOND_TESTER_ID !== undefined)) throw Error('live payment run is not allowed in this mode');
   }
   const root = await realpath(contentDir), seen = new Set();
   for (const entry of contract.content) {

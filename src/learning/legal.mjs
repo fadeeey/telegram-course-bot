@@ -134,7 +134,7 @@ function documentVersion(bundle, kind) {
   return { revision, version: declared ?? 'sha256:' + revision };
 }
 
-export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username }) {
+export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username, additionalTester }) {
   if (legalDocuments?.draft !== true || username?.toLowerCase() !== betaBot.toLowerCase()) return;
   migrate(store, 'legal-beta-2', `
     CREATE TABLE learning_beta_assent (
@@ -152,14 +152,15 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username 
   const accepted = (id, kind, bundle) => bundle?.status === 'draft' &&
     Boolean(store.one('SELECT 1 FROM learning_beta_assent WHERE account_id=? AND kind=? AND revision=?',
       id, kind, documentVersion(bundle, kind).revision));
+  const eligible = id => ownerIds.has(id) || (additionalTester !== undefined && id === additionalTester);
   const canIssue = id => {
-    if (!ownerIds.has(id)) return false;
+    if (!eligible(id)) return false;
     const bundle = legalDocuments();
     return accepted(id, 'consent', bundle) && accepted(id, 'offer', bundle);
   };
 
   function route(id, action, input, context) {
-    if (!ownerIds.has(id)) return;
+    if (!eligible(id)) return;
     const privateChat = context.chatType === 'private' && context.chat?.type === 'private' && context.chat.id === id;
     const command = action === 'documents' || action.startsWith('legal-beta:');
     const orderId = orderAction.exec(action)?.[1];

@@ -6,7 +6,7 @@ const deliveryMachine = machines.find(machine => machine.id === "delivery");
 const transition = (from,to) => { const selected=deliveryMachine.transition(from,to); if (!selected) throw new Error("Недопустимый переход очереди."); return selected; };
 const priorities = { reply: 0, "grant-open": 0, payment: 0, "payment-invoice": 0, "payment-receipt": 0, "block-open": 1, "training-setup": 1, training: 3, homework: 3, habit: 3, checkin: 3, "parent-report": 3, "parent-progress": 3, marketing: 4 };
 
-export function createOutbox(store, { authorizeReconciliation = () => false, excludedRecipient } = {}) {
+export function createOutbox(store, { authorizeReconciliation = () => false, excludedRecipient, allowedRecipients } = {}) {
   migrate(store, "outbox-1", `
     CREATE TABLE outbox (
       key TEXT PRIMARY KEY, recipient INTEGER NOT NULL, kind TEXT NOT NULL, priority INTEGER NOT NULL,
@@ -38,6 +38,7 @@ export function createOutbox(store, { authorizeReconciliation = () => false, exc
       key, recipient, kind, priorities[kind], dueAt, expiresAt, JSON.stringify(data));
   }
   function trace(job, t) { store.event("architecture_transition", job.recipient, {machineId:"delivery",transitionId:t.id,ruleIds:t.ruleIds,effects:t.effects,jobKey:job.key}); }
+  const recipientFilter = allowedRecipients ? JSON.stringify([...allowedRecipients]) : null;
   function claim() {
     return store.tx(() => {
       const now = store.now();
@@ -46,7 +47,7 @@ export function createOutbox(store, { authorizeReconciliation = () => false, exc
       store.run("UPDATE outbox SET status='uncertain' WHERE status='leased' AND leased_until<=?", now);
       transition("pending","cancelled");
       store.run("UPDATE outbox SET status='cancelled' WHERE status='pending' AND expires_at<=?", now);
-      const job = store.one("SELECT * FROM outbox WHERE status='pending' AND due_at<=? AND (? IS NULL OR recipient<>? OR kind='block-open') ORDER BY priority,due_at,key LIMIT 1", now, excludedRecipient ?? null, excludedRecipient ?? null);
+      const job = store.one("SELECT * FROM outbox WHERE status='pending' AND due_at<=? AND (? IS NULL OR recipient<>? OR kind='block-open') AND (? IS NULL OR recipient IN (SELECT value FROM json_each(?))) ORDER BY priority,due_at,key LIMIT 1", now, excludedRecipient ?? null, excludedRecipient ?? null, recipientFilter, recipientFilter);
       if (!job) return;
       const t=transition("pending","leased");
       store.run("UPDATE outbox SET status='leased',leased_until=?,attempts=attempts+1 WHERE key=?", now + 2 * minute, job.key);
@@ -85,6 +86,7 @@ export function createOutbox(store, { authorizeReconciliation = () => false, exc
         }
         if (!notice) { if (job.recipient === excludedRecipient) deferPreview(job); else finish(job, "cancelled"); continue; }
         const recipient = notice.recipient ?? job.recipient;
+        if (allowedRecipients && !allowedRecipients.has(recipient)) { finish(job, "cancelled"); continue; }
         if (recipient === excludedRecipient) { deferPreview(job, recipient); continue; }
         if (suppressed(recipient)) { finish(job, "cancelled"); continue; }
         if (notice.dueAt > store.now()) { move(job, notice.dueAt, recipient); continue; }
