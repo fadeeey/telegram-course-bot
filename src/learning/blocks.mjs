@@ -102,6 +102,7 @@ export function createBlocks(store, { remindersEnabled = false, access, media = 
     const rows=[];
     if(assignmentOpen)rows.push([button('Продолжить задание',`homework:${bid}`,'primary')]);
     rows.push([button(p.started_at!=null?'▶️ Пересмотреть видео':'▶️ Смотреть видео',`video:${bid}`,assignmentOpen?undefined:'primary')]);
+    if (media.get('notes-' + bid)?.type === 'document') rows.push([button('📄 Скачать конспект', `notes:${bid}`)]);
     if(!assignmentOpen&&(a.role==='parent'||p.watched_at!=null))rows.push([button('📝 Открыть задание',`homework:${bid}`)]);
     const statusText={done:'Выполнил',later:'Позже',partial:'Частично',difficulty:'Возникла сложность'};
     const stage=a.role==='parent'?'':p.completed_at!=null?'\n\nБлок завершён.':p.watched_at!=null?`\n\nВидео просмотрено. Задание: ${statusText[p.homework_status]??'ещё не отмечено'}.`:p.started_at!=null?'\n\nВидео открыто. Подтвердите просмотр, чтобы перейти к заданию.':'';
@@ -127,7 +128,12 @@ export function createBlocks(store, { remindersEnabled = false, access, media = 
     const [op,bid,status]=action.split(':');if(!['block','video','watch','homework','hw','finish','notes'].includes(op))return;
     if(op==='block')return card(id,bid);
     if(op==='video'){const memberView=member(id),opened=open(id,bid);return {...screen(`🎬 ${opened.lesson.title} · ${opened.lesson.topic}`,...(memberView.role==='parent'?[]:[[opened.progress.watched_at!=null?button('К заданию',`homework:${bid}`,'primary'):button('Я посмотрел',`watch:${bid}`,'success')]]),...navigation(id,bid),[button('← Назад',`block:${bid}`)],[menu],[help]),clip:opened.clip,restricted:true};}
-    if(op==='notes'){const view=card(id,bid);return {...view,text:'Конспекты больше недоступны. Откройте материалы блока.\n\n'+view.text};}
+    if (op === 'notes') {
+      const { l } = available(id, bid);
+      const documentClip = 'notes-' + bid;
+      requireThat(media.get(documentClip)?.type === 'document', 'Конспект временно недоступен.');
+      return { documentClip, text: '📄 ' + l.title + ' · конспект' };
+    }
     if(op==='watch'){watch(id,bid);return assignment(id,bid);}
     if(op==='homework')return assignment(id,bid);
     if(op==='hw'){homework(id,bid,status);if(status==='done') return completionView(id,bid,a);return screen(status==='difficulty'?'Можно выбрать меньший шаг, вернуться к заданию или обратиться за помощью.':'Можно вернуться к заданию в своём темпе. Частичное выполнение не завершает блок.',[button('Вернуться к заданию',`homework:${bid}`)],[button('Нужна помощь',`support-homework:${bid}`),course]);}

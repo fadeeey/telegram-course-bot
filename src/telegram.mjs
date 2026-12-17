@@ -154,7 +154,7 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
     } catch {
       if (wasPaid) {
         try {
-          await showVideo(chat, { message_id: messageId }, {
+          await showMedia(chat, { message_id: messageId }, {
             clip: "demo", text: "Этот экран закрыт. Откройте «Мой курс» командой /course.", reply_markup: goBack,
           });
           return;
@@ -194,14 +194,14 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
     return call("editMessageText", { ...target, text, ...(entities ? { entities } : {}) });
   }
 
-  async function showVideo(chat, message, { clip, text: caption, reply_markup, restricted }) {
+  async function showMedia(chat, message, { clip, text: caption, reply_markup, restricted, downloadable }) {
     const asset = media.get(clip);
     const type = asset?.type ?? "video";
     const paid = restricted || clip === "paid";
     const target = { chat_id: chat, reply_markup };
     const method = message ? "editMessageMedia" : type === "video" ? "sendVideo" : "sendDocument";
     if (message) target.message_id = message.message_id;
-    else if (courseFlow) target.protect_content = true;
+    else if (courseFlow && !downloadable) target.protect_content = true;
     if (message && paid) navigation.markClip?.(chat, message.message_id, "paid");
     async function deliver(fields, timeout) {
       const sent = await call(method, fields, timeout);
@@ -283,7 +283,7 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
       } catch (error) {
         if (![400, 404, 413].includes(error.status)) throw error;
         console.warn("Telegram отклонил карточку Rich Message: HTTP " + error.status + ".");
-        await activate(chat, await showVideo(chat, null, demoScreen));
+        await activate(chat, await showMedia(chat, null, demoScreen));
       }
     }
   }
@@ -324,7 +324,15 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
           if (learning && ['demo','demo:about'].includes(query.data) && content) traceOwnerEvent?.(chat, 'open_free', query.message.message_id);
           const hasMedia = query.message.video || query.message.document || navigation.clip?.(chat);
           const asset = content?.clip && media.get(content.clip);
-          if (learning && content?.restricted && query.message.has_protected_content !== true) {
+          if (learning && content?.documentClip) {
+            const clip = content.documentClip;
+            if (media.get(clip)?.type !== "document") throw Object.assign(new Error("Конспект недоступен."), { status: 400 });
+            if (query.data === "rules-accept") {
+              const card = await getScreen(chat, "block:" + clip.slice("notes-".length));
+              if (card) await editScreen(chat, query.message, card);
+            }
+            await showMedia(chat, null, { clip, text: content.text, downloadable: true });
+          } else if (learning && content?.restricted && query.message.has_protected_content !== true) {
             await sendText(chat, { text: "Откройте материалы с новой защищённой карточки.", reply_markup: goBack });
           } else if (release && content?.clip && !asset) {
             const unavailable = { text: "Материал пока не опубликован.", reply_markup: goBack };
@@ -339,7 +347,7 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
             let visible;
             let delivered = true;
             try {
-              visible = await showVideo(chat, query.message, content);
+              visible = await showMedia(chat, query.message, content);
             } catch (error) {
               if (!release || ![0, 400, 413].includes(error.status) || error.notModified) throw error;
               delivered = false;
@@ -358,7 +366,7 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
           } else if (release && content && hasMedia) {
             await sendText(chat, content);
           } else if (content?.hidePaid && (query.message.video || query.message.document || navigation.clip?.(chat) === "paid")) {
-            await showVideo(chat, query.message, { ...content, clip: "demo" });
+            await showMedia(chat, query.message, { ...content, clip: "demo" });
           } else if (content && notice) await sendText(chat, content);
           else if (content) await editScreen(chat, query.message, content);
           else answer.text = "Эта кнопка устарела. Откройте меню командой /start.";
