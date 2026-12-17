@@ -8,11 +8,15 @@ const titles = {
   privacy: 'Политика обработки персональных данных',
   consent: 'Согласие на обработку персональных данных',
 };
-const mockActions = [
-  { id: 'privacy', bit: 1, label: 'Ознакомился с политикой' },
+const betaBot = 'MyCourseTestRoomBot';
+const betaDocumentOrder = ['privacy', 'consent', 'offer'];
+const betaChoices = [
   { id: 'consent', bit: 2, label: 'Согласен на обработку персональных данных' },
   { id: 'offer', bit: 4, label: 'Принимаю оферту' },
 ];
+// Advance once for changes in the staging flow even if the document bundle is unchanged.
+const betaFlowVersion = 2;
+const requiredChoices = 6;
 const maxBytes = 128 * 1024;
 const invalidText = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufffd]/u;
 
@@ -87,14 +91,14 @@ function pagesFor(body) {
   return pages;
 }
 
-export function legalScreen(bundle, action, { betaRoot } = {}) {
-  const root = betaRoot ?? 'legal';
+export function legalScreen(bundle, action) {
+  const root = 'legal';
   const back = button('Назад', 'help');
   const status = 'Документы курса';
-  if (!bundle || bundle.status !== (betaRoot ? 'draft' : 'approved')) {
+  if (bundle?.status !== 'approved') {
     return screen('Актуальные документы сейчас недоступны.', [back]);
   }
-  const version = 'Версия ' + bundle.version + (betaRoot ? '' : ' · действует с ' + bundle.effectiveFrom);
+  const version = 'Версия ' + bundle.version + ' · действует с ' + bundle.effectiveFrom;
   if (action === root) {
     return screen(status + '\n\n' + version,
       ...Object.entries(titles).map(([id, title]) => [button(title, root + ':' + id + ':1')]), [back]);
@@ -107,16 +111,14 @@ export function legalScreen(bundle, action, { betaRoot } = {}) {
   const nav = [];
   if (index > 0) nav.push(button('⬅️ Предыдущая', root + ':' + id + ':' + index));
   if (index + 1 < doc.length) nav.push(button('Далее ➡️', root + ':' + id + ':' + (index + 2)));
-  const mockAction = betaRoot && index === doc.length - 1 && mockActions.find(item => item.id === id);
-  const mark = mockAction && [button(mockAction.label, betaRoot + ':mark:' + id)];
   return {
-    ...screen(status + '\n\n' + titles[id] + ' · ' + (index + 1) + '/' + doc.length + '\n' + version + '\n\n' + doc[index], nav, mark, [all]),
+    ...screen(status + '\n\n' + titles[id] + ' · ' + (index + 1) + '/' + doc.length + '\n' + version + '\n\n' + doc[index], nav, [all]),
     link_preview_options: { is_disabled: true },
   };
 }
 
-export function createBetaLegalFlow(store, { legalDocuments, ownerIds }) {
-  if (legalDocuments?.draft !== true) return;
+export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username }) {
+  if (legalDocuments?.draft !== true || username?.toLowerCase() !== betaBot.toLowerCase()) return;
   migrate(store, 'legal-beta-1', `CREATE TABLE learning_legal_beta (
     owner_id INTEGER NOT NULL,
     revision TEXT NOT NULL,
@@ -135,27 +137,49 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds }) {
     if (!allowed) return mock ? unavailable() : undefined;
     const bundle = legalDocuments();
     if (bundle?.status !== 'draft') return mock ? unavailable() : undefined;
-    const revision = createHash('sha256').update(JSON.stringify([bundle.version, ...Object.keys(titles).map(key => bundle.documents[key])])).digest('hex');
-    const root = 'legal-beta:' + revision.slice(0, 20);
+    const revision = createHash('sha256').update(JSON.stringify([
+      betaFlowVersion, bundle.version, ...Object.keys(titles).map(key => bundle.documents[key]),
+    ])).digest('hex');
+    const revisionTag = revision.slice(0, 20);
+    const root = 'legal-beta:' + revisionTag;
+    if (mock && !action.startsWith(root + ':')) return unavailable();
+    const document = /^:document:(privacy|consent|offer)$/.exec(action.slice(root.length));
+    if (document || action === root + ':files') {
+      const ids = document ? [document[1]] : betaDocumentOrder;
+      return { legalFiles: ids.map(key => ({ title: titles[key], text: bundle.documents[key] })) };
+    }
+
     const state = store.one('SELECT flags,continued FROM learning_legal_beta WHERE owner_id=? AND revision=?', id, revision);
     if (state?.continued) return mock ? unavailable() : undefined;
-    if (mock && action !== root && !action.startsWith(root + ':')) return unavailable();
     const flags = state?.flags ?? 0;
-    const progress = (value) => screen('Документы курса\n\nОзнакомьтесь с документами, чтобы продолжить.',
-      ...mockActions.map(item => [button((value & item.bit ? '✓ ' : '📄 ') + titles[item.id], root + ':' + item.id + ':1')]),
-      value === 7 && [button('Продолжить', root + ':continue', 'primary')]);
-    if (initial || action === root) return progress(flags);
+    const progress = (value) => {
+      let text = 'Документы курса\n';
+      const entities = betaDocumentOrder.map(key => {
+        text += '\n';
+        const entity = { type: 'text_link', offset: text.length, length: titles[key].length,
+          url: `https://t.me/${betaBot}?start=legal_beta_${revisionTag}_${key}` };
+        text += titles[key];
+        return entity;
+      });
+      text += '\n\nПодтвердите согласие и принятие оферты, чтобы продолжить.';
+      return {
+        ...screen(text,
+          [button('📎 Открыть документы', root + ':files')],
+          ...betaChoices.map(choice => [button((value & choice.bit ? '✓ ' : '') + choice.label, root + ':mark:' + choice.id)]),
+          (value & requiredChoices) === requiredChoices && [button('Продолжить', root + ':continue', 'primary')]),
+        entities, link_preview_options: { is_disabled: true },
+      };
+    };
+    if (initial) return progress(flags);
     if (action === root + ':continue') {
-      if (flags !== 7) return progress(flags);
+      if ((flags & requiredChoices) !== requiredChoices) return progress(flags);
       store.run('UPDATE learning_legal_beta SET continued=1 WHERE owner_id=? AND revision=?', id, revision);
       return { resumeStart: true };
     }
-    const mark = mockActions.find(item => action === root + ':mark:' + item.id);
-    if (mark) {
-      store.run(`INSERT INTO learning_legal_beta (owner_id,revision,flags) VALUES(?,?,?)
-        ON CONFLICT(owner_id,revision) DO UPDATE SET flags=flags | excluded.flags`, id, revision, mark.bit);
-      return progress(flags | mark.bit);
-    }
-    return legalScreen(bundle, action, { betaRoot: root });
+    const choice = betaChoices.find(item => action === root + ':mark:' + item.id);
+    if (!choice) return unavailable();
+    store.run(`INSERT INTO learning_legal_beta (owner_id,revision,flags) VALUES(?,?,?)
+      ON CONFLICT(owner_id,revision) DO UPDATE SET flags=flags | excluded.flags`, id, revision, choice.bit);
+    return progress(flags | choice.bit);
   };
 }

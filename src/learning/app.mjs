@@ -49,7 +49,7 @@ export function createLearningApplication(path, {
       onReceipt: (id, orderId) => outbox.enqueue({ key: `payment-receipt:${orderId}`, recipient: id, kind: "payment-receipt", data: { order_id: orderId } }),
     }) : undefined;
     const dialog = createLearningDialog(store, {
-      botId, media, betaLegal: createBetaLegalFlow(store, { legalDocuments, ownerIds }), handlers: [owner.handle, support.handle, family.handle, profiles.handle, blocks.handle, reminders.handle, audience.handle],
+      botId, media, betaLegal: createBetaLegalFlow(store, { legalDocuments, ownerIds, username }), handlers: [owner.handle, support.handle, family.handle, profiles.handle, blocks.handle, reminders.handle, audience.handle],
       onPurchase, onFreePurchase: (id, orderId, role) => { const member=grants.redeemPromotion(id,orderId,role); family.initializeChoice(member); audience.cancelCampaign(id); return member; }, simulatedPayment, onPaymentRequest: (id, orderId, role, contact) => payments?.reserve(id, orderId, role, contact),
       needsPaymentContact: orderId => payment?.fiscalProfile === "service_full_no_vat" && !store.one("SELECT 1 FROM learning_provider_invoices WHERE order_id=?", orderId), isFamilyGuest: family.hasInviteHistory, marketingEnabled: enabled, remindersEnabled, externalPayments: Boolean(payments), liveTestPayment: ["paykeeper-live-test", "paykeeper-live"].includes(payment?.mode),
       access: family.access,
