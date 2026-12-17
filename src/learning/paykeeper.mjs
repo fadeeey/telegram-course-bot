@@ -9,7 +9,7 @@ const single = value => Array.isArray(value) ? value.length === 1 ? value[0] : u
 const matches = (value, invoice) => value?.orderid === invoice.ref && value.clientid === invoice.client &&
   paymentAmount(value.pay_amount) === invoice.amount && (!value.currency || value.currency === invoice.currency);
 
-export function learningPaykeeper(store, { mode, client, secret, terminal, method = 'sbp', fiscalProfile, allowedOwner }, { onPurchase = () => {}, onInvoice = () => {}, onReceipt = () => {} } = {}) {
+export function learningPaykeeper(store, { mode, client, secret, terminal, method = 'sbp', fiscalProfile, allowedOwner }, { onPurchase = () => {}, onInvoice = () => {}, onReceipt = () => {}, canIssue } = {}) {
   if (!['sandbox', 'demo-preview', 'public-demo', 'paykeeper-live-test', 'paykeeper-live'].includes(mode) || !client) throw new Error('Требуется явная конфигурация PayKeeper.');
   if (fiscalProfile !== undefined && (!['sandbox', 'paykeeper-live-test', 'paykeeper-live'].includes(mode) || fiscalProfile !== 'service_full_no_vat')) throw new Error('Проверьте фискальный профиль PayKeeper.');
   if (mode === 'paykeeper-live-test' && (!Number.isSafeInteger(allowedOwner) || allowedOwner <= 0 || fiscalProfile !== 'service_full_no_vat' || secret || method)) throw new Error('Проверьте ограничения реальной оплаты.');
@@ -67,6 +67,7 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
       const order = store.one('SELECT * FROM orders WHERE id=? AND buyer_id=?', orderId, owner);
       if ((mode === 'paykeeper-live-test' && (owner !== allowedOwner || order?.amount !== 10000)) || !order || order.amount <= 0 || order.status !== 'pending' || order.expires_at <= store.now() || order.buyer_role !== role) throw new AppError(409, 'Счёт уже закрыт или роль изменилась.');
       let invoice = invoiceFor(orderId);
+      if (!invoice?.invoice && canIssue && !canIssue(owner)) throw new AppError(409, 'Подтвердите условия участия.');
       if (!invoice) {
         const ref = 'KURS-' + randomUUID();
         store.run('INSERT INTO learning_provider_invoices(ref,order_id,owner_id,amount,currency,buyer_role,client,created_at,expires_at,issue_attempted,issue_due_at) VALUES(?,?,?,?,?,?,?,?,?,0,?)',
@@ -90,7 +91,7 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
       const invoice = store.one(`SELECT i.* FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id
         WHERE i.ref=? AND i.invoice IS NULL AND i.issue_due_at<=? AND i.expires_at>? AND o.status='pending'
         AND o.expires_at>? AND o.buyer_id=i.owner_id AND o.amount=i.amount AND o.buyer_role=i.buyer_role`, ref, now, now, now);
-      if (!invoice) return;
+      if (!invoice || (!invoice.issue_attempted && canIssue && !canIssue(invoice.owner_id))) return;
       store.run('UPDATE learning_provider_invoices SET issue_attempted=1,issue_due_at=? WHERE ref=?', now + 60_000, ref);
       return invoice;
     });
@@ -213,7 +214,9 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
       for (let i = 0; i < 3; i++) {
         const item = store.one(`SELECT i.ref FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id
           WHERE i.invoice IS NULL AND i.issue_due_at<=? AND i.expires_at>? AND o.status='pending' AND o.expires_at>?
-          AND o.buyer_id=i.owner_id AND o.amount=i.amount AND o.buyer_role=i.buyer_role ORDER BY i.issue_due_at LIMIT 1`, store.now(), store.now(), store.now());
+          AND o.buyer_id=i.owner_id AND o.amount=i.amount AND o.buyer_role=i.buyer_role
+          AND (i.issue_attempted=1 OR ?=1) ORDER BY i.issue_due_at LIMIT 1`,
+          store.now(), store.now(), store.now(), !canIssue || canIssue(allowedOwner) ? 1 : 0);
         if (!item) break;
         await processIssue(item.ref);
       }

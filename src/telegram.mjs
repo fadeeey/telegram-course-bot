@@ -28,6 +28,20 @@ const commands = [
   { command: "help", description: "Помощь" },
   { command: "richdemo", description: "Проверить карточку урока" },
 ];
+export async function syncTelegramCommands(call, { release, contract, username, liveTest, ownerIds }) {
+  const available = release ? commands.filter(({ command }) => command !== "richdemo")
+    .map(command => command.command === "course" ? { ...command, description: "Программа и мои уроки" } : command) : commands;
+  await call("setMyCommands", { commands: available, scope: { type: "all_private_chats" } });
+  if (contract?.environment === "staging" && contract.courseMode === "learning" &&
+      contract.paymentMode === "paykeeper-live-test" && username?.toLowerCase() === "mycoursetestroombot" &&
+      Number.isSafeInteger(liveTest?.id) && ownerIds.has(liveTest.id)) {
+    await call("setMyCommands", {
+      commands: [...available, { command: "documents", description: "Документы курса" }],
+      scope: { type: "chat", chat_id: liveTest.id },
+    });
+  }
+}
+
 const textActions = new Set(["child-start", "confirm-child", "reject-child", "decline-message"]);
 const screens = {
   start: { text: "Здравствуйте! «Смелее к старту» — курс спортивной психологии для юных горнолыжников и их родителей. Начните с бесплатного деморолика.", reply_markup: menu },
@@ -410,7 +424,7 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
     if (learning) {
       if (message.from?.id !== message.chat.id || message.from?.is_bot) return;
       const context = { user: message.from, updateId: update.update_id, chatType: message.from?.id === message.chat.id ? "private" : undefined, chat: { id: message.chat.id, type: "private" } };
-      const match = /^\/(start|course|help|settings|admin|staff|id)(?:@([A-Za-z0-9_]+))?(?:\s+(\S+))?$/i.exec(text);
+      const match = /^\/(start|course|help|settings|admin|staff|id|documents)(?:@([A-Za-z0-9_]+))?(?:\s+(\S+))?$/i.exec(text);
       if (match && (!match[2] || match[2].toLowerCase() === username.toLowerCase())) {
         const action = match[1].toLowerCase();
         const input = match[3];
@@ -707,8 +721,7 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
         console.warn("Telegram отклонил ответ: HTTP " + error.status + ".");
       }
     });
-    await call("setMyCommands", { commands: release ? commands.filter(({ command }) => command !== "richdemo")
-      .map((command) => command.command === "course" ? { ...command, description: "Программа и мои уроки" } : command) : commands, scope: { type: "all_private_chats" } });
+    await syncTelegramCommands(call, { release, contract, username: bot.username, liveTest, ownerIds });
     if (learningApp) stopWorker = learningApp.startWorker(restrictedCall);
     if (demoApp) stopDemoWorker = demoApp.startWorker(demoCall);
 
