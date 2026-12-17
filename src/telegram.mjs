@@ -154,7 +154,7 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
     } catch {
       if (wasPaid) {
         try {
-          await showVideo(chat, { message_id: messageId }, {
+          await showMedia(chat, { message_id: messageId }, {
             clip: "demo", text: "Этот экран закрыт. Откройте «Мой курс» командой /course.", reply_markup: goBack,
           });
           return;
@@ -179,29 +179,29 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
     }
   }
 
-  async function sendText(chat, { text, reply_markup, persistent, entities }) {
-    const sent = await call("sendMessage", { chat_id: chat, text, reply_markup, ...(entities ? { entities } : {}),
+  async function sendText(chat, { text, reply_markup, persistent, entities, link_preview_options }) {
+    const sent = await call("sendMessage", { chat_id: chat, text, reply_markup, ...(entities ? { entities } : {}), ...(link_preview_options ? { link_preview_options } : {}),
       ...(courseFlow ? { protect_content: true } : {}) });
     if (!persistent) await activate(chat, sent);
   }
 
-  function editScreen(chat, message, { text, reply_markup, entities }) {
+  function editScreen(chat, message, { text, reply_markup, entities, link_preview_options }) {
     const target = { chat_id: chat, message_id: message.message_id, reply_markup };
     if (message.video || message.document) return call("editMessageCaption", { ...target, caption: text });
     if (message.rich_message) {
       return call("editMessageText", { ...target, rich_message: { blocks: [{ type: "paragraph", text }] } });
     }
-    return call("editMessageText", { ...target, text, ...(entities ? { entities } : {}) });
+    return call("editMessageText", { ...target, text, ...(entities ? { entities } : {}), ...(link_preview_options ? { link_preview_options } : {}) });
   }
 
-  async function showVideo(chat, message, { clip, text: caption, reply_markup, restricted }) {
+  async function showMedia(chat, message, { clip, text: caption, reply_markup, restricted, downloadable }) {
     const asset = media.get(clip);
     const type = asset?.type ?? "video";
     const paid = restricted || clip === "paid";
     const target = { chat_id: chat, reply_markup };
     const method = message ? "editMessageMedia" : type === "video" ? "sendVideo" : "sendDocument";
     if (message) target.message_id = message.message_id;
-    else if (courseFlow) target.protect_content = true;
+    else if (courseFlow && !downloadable) target.protect_content = true;
     if (message && paid) navigation.markClip?.(chat, message.message_id, "paid");
     async function deliver(fields, timeout) {
       const sent = await call(method, fields, timeout);
@@ -283,7 +283,7 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
       } catch (error) {
         if (![400, 404, 413].includes(error.status)) throw error;
         console.warn("Telegram отклонил карточку Rich Message: HTTP " + error.status + ".");
-        await activate(chat, await showVideo(chat, null, demoScreen));
+        await activate(chat, await showMedia(chat, null, demoScreen));
       }
     }
   }
@@ -324,7 +324,15 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
           if (learning && ['demo','demo:about'].includes(query.data) && content) traceOwnerEvent?.(chat, 'open_free', query.message.message_id);
           const hasMedia = query.message.video || query.message.document || navigation.clip?.(chat);
           const asset = content?.clip && media.get(content.clip);
-          if (learning && content?.restricted && query.message.has_protected_content !== true) {
+          if (learning && content?.documentClip) {
+            const clip = content.documentClip;
+            if (media.get(clip)?.type !== "document") throw Object.assign(new Error("Конспект недоступен."), { status: 400 });
+            if (query.data === "rules-accept") {
+              const card = await getScreen(chat, "block:" + clip.slice("notes-".length));
+              if (card) await editScreen(chat, query.message, card);
+            }
+            await showMedia(chat, null, { clip, text: content.text, downloadable: true });
+          } else if (learning && content?.restricted && query.message.has_protected_content !== true) {
             await sendText(chat, { text: "Откройте материалы с новой защищённой карточки.", reply_markup: goBack });
           } else if (release && content?.clip && !asset) {
             const unavailable = { text: "Материал пока не опубликован.", reply_markup: goBack };
@@ -339,7 +347,7 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
             let visible;
             let delivered = true;
             try {
-              visible = await showVideo(chat, query.message, content);
+              visible = await showMedia(chat, query.message, content);
             } catch (error) {
               if (!release || ![0, 400, 413].includes(error.status) || error.notModified) throw error;
               delivered = false;
@@ -358,7 +366,7 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
           } else if (release && content && hasMedia) {
             await sendText(chat, content);
           } else if (content?.hidePaid && (query.message.video || query.message.document || navigation.clip?.(chat) === "paid")) {
-            await showVideo(chat, query.message, { ...content, clip: "demo" });
+            await showMedia(chat, query.message, { ...content, clip: "demo" });
           } else if (content && notice) await sendText(chat, content);
           else if (content) await editScreen(chat, query.message, content);
           else answer.text = "Эта кнопка устарела. Откройте меню командой /start.";
@@ -573,6 +581,8 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
   try {
     if (learning) {
       const { createLearningApplication } = await import("./learning/app.mjs");
+      const { createLegalDocuments } = await import("./learning/legal.mjs");
+      const legalDocuments = createLegalDocuments(contract, process.env.TELEGRAM_DEPLOY_CONTRACT);
       const adminIds = new Set((process.env.LEARNING_ADMIN_IDS || "").split(",").map((value) => Number(value.trim())).filter((id) => Number.isSafeInteger(id) && id > 0));
       ownerIds = learningOwnerIds(process.env.LEARNING_OWNER_IDS);
       const notifications = learningNotificationSettings(process.env.LEARNING_REMINDERS);
@@ -606,7 +616,7 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
       }
       if (simulatedPayment) config = { environment: "learning-simulated-staging" };
       learningApp = createLearningApplication(join(learningStateDir, "telegram-learning-" + bot.id + ".sqlite"), {
-        secret, botId: bot.id, username: bot.username, media, adminIds, ownerIds, enabled: notifications.marketingEnabled, remindersEnabled: notifications.remindersEnabled, payment, config, simulatedPayment,
+        secret, botId: bot.id, username: bot.username, media, legalDocuments, adminIds, ownerIds, enabled: notifications.marketingEnabled, remindersEnabled: notifications.remindersEnabled, payment, config, simulatedPayment,
         excludedRecipient: demoId ? Number(demoId) : undefined,
       });
       if (demoId) {

@@ -243,3 +243,45 @@ test('fiscal profile requires the explicitly confirmed private sandbox', async (
   assert.throws(() => runtime.sandboxFiscalProfile('service_full_no_vat', false), /настройки/);
   assert.throws(() => runtime.sandboxFiscalProfile('unsupported', true), /настройки/);
 });
+
+test("learning notes come as a separate downloadable PDF after accepting rules", async (t) => {
+  const { createLearningApplication } = await import("../src/learning/app.mjs");
+  const calls = [];
+  const navigation = new Map([[42, 11]]);
+  const media = new Map([
+    ["notes-lesson-1", { path: "/tmp/notes-lesson-1.pdf", type: "document", fixture: false }],
+  ]);
+  const app = createLearningApplication(":memory:", { secret: "notes-test", media });
+  t.after(() => app.close());
+  app.store.observe({ id: 42 });
+  const order = app.store.checkout(42, { buyerRole: "athlete" });
+  app.store.pay(42, order.id);
+  const handle = telegramDialog(async (method, body) => {
+    calls.push({ method, body });
+    return { message_id: 12 };
+  }, "FixtureBot", new Blob(), navigation, {
+    learning: true, release: true, localApi: true, media, courseFlow: app.handle,
+  });
+  const click = (data, protectedContent = true) => handle({
+    callback_query: {
+      id: data, from: { id: 42 }, data,
+      message: { message_id: 11, chat, has_protected_content: protectedContent },
+    },
+  });
+  await click("notes:lesson-1", false);
+  assert.equal(calls.some(x => x.method === "sendDocument"), false);
+  await click("notes:lesson-1");
+  const preview = calls.find(x => x.method === "editMessageText");
+  assert.match(preview.body.text, /В каждом доступном блоке конспект можно открыть рядом с видео/);
+  assert.equal(calls.some(x => x.method === "sendDocument"), false);
+
+  calls.length = 0;
+  await click("rules-accept");
+  const card = calls.find(x => x.method === "editMessageText");
+  assert.ok(card.body.reply_markup.inline_keyboard.flat().some(button => button.callback_data === "notes:lesson-1"));
+  const documents = calls.filter(x => x.method === "sendDocument");
+  assert.equal(documents.length, 1);
+  assert.equal(documents[0].body.document, "file:///tmp/notes-lesson-1.pdf");
+  assert.equal(documents[0].body.protect_content, undefined);
+  assert.equal(navigation.get(42), 11);
+});

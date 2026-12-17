@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { openLearningStore } from "./store.mjs";
 import { createLearningDialog } from "./dialog.mjs";
 import { createOwner } from "./owner.mjs";
+import { createBetaLegalFlow } from "./legal.mjs";
 import { createGrants } from "./grants.mjs";
 import { createFamily } from "./family.mjs";
 import { createProfiles } from "./profile.mjs";
@@ -15,7 +16,7 @@ import { screen, button, menu, course } from "./ui.mjs";
 import { day } from "./time.mjs";
 
 export function createLearningApplication(path, {
-  secret, botId, username, media, adminIds = new Set(), ownerIds = new Set(), enabled = false, remindersEnabled = enabled, now, config, payment, excludedRecipient, simulatedPayment = false,
+  secret, botId, username, media, legalDocuments, adminIds = new Set(), ownerIds = new Set(), enabled = false, remindersEnabled = enabled, now, config, payment, excludedRecipient, simulatedPayment = false,
 } = {}) {
   const store = openLearningStore(path, { secret, now, config });
   try {
@@ -26,7 +27,7 @@ export function createLearningApplication(path, {
     const profiles = createProfiles(store, family.access);
     const blocks = createBlocks(store, { access: family.access, media, remindersEnabled, profile: profiles.profile, enqueue: outbox.enqueue });
     const reminders = createReminders(store, { family, profiles, blocks, outbox, enabled: remindersEnabled, marketingEnabled: enabled, username });
-    support = createSupport(store, { family, outbox, adminIds, homeworkView: (id, blockId, enrollmentId) => {
+    support = createSupport(store, { family, outbox, adminIds, legalDocuments, homeworkView: (id, blockId, enrollmentId) => {
       const member = family.access(id);
       if (!member || member.role === "locked" || (enrollmentId && member.id !== enrollmentId)) return;
       if (["shared", "athlete"].includes(member.role) && !store.one("SELECT 1 FROM learning_rules_acceptance WHERE account_id=? AND enrollment_id=? AND version=1", id, member.id)) return;
@@ -48,7 +49,7 @@ export function createLearningApplication(path, {
       onReceipt: (id, orderId) => outbox.enqueue({ key: `payment-receipt:${orderId}`, recipient: id, kind: "payment-receipt", data: { order_id: orderId } }),
     }) : undefined;
     const dialog = createLearningDialog(store, {
-      botId, media, handlers: [owner.handle, support.handle, family.handle, profiles.handle, blocks.handle, reminders.handle, audience.handle],
+      botId, media, betaLegal: createBetaLegalFlow(store, { legalDocuments, ownerIds }), handlers: [owner.handle, support.handle, family.handle, profiles.handle, blocks.handle, reminders.handle, audience.handle],
       onPurchase, onFreePurchase: (id, orderId, role) => { const member=grants.redeemPromotion(id,orderId,role); family.initializeChoice(member); audience.cancelCampaign(id); return member; }, simulatedPayment, onPaymentRequest: (id, orderId, role, contact) => payments?.reserve(id, orderId, role, contact),
       needsPaymentContact: orderId => payment?.fiscalProfile === "service_full_no_vat" && !store.one("SELECT 1 FROM learning_provider_invoices WHERE order_id=?", orderId), isFamilyGuest: family.hasInviteHistory, marketingEnabled: enabled, remindersEnabled, externalPayments: Boolean(payments), liveTestPayment: ["paykeeper-live-test", "paykeeper-live"].includes(payment?.mode),
       access: family.access,

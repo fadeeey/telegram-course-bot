@@ -37,6 +37,8 @@ const rulesText = `Как проходить курс 🎿
 
 В курсе шесть уроков. Каждый состоит из видео и практического задания.
 
+В каждом доступном блоке конспект можно открыть рядом с видео, сохранить или распечатать. Читать и заполнять его можно по желанию.
+
 1. Посмотри видео и нажми «Я посмотрел».
 2. Выполни домашнее задание и нажми «Выполнил». После этого урок будет отмечен как завершённый.
 3. Следующий урок откроется через 7 дней после просмотра видео при условии, что домашнее задание выполнено.
@@ -50,15 +52,15 @@ export function purchaseCompleteScreen(store, member, remindersEnabled = false) 
   if (member.buyer_role === 'parent' && (!store.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='family_links'") || !store.one('SELECT 1 FROM family_links WHERE enrollment_id=? AND active=1',member.id))) {
     return screen("Выберите, как проходить курс. Если пригласите спортсмена позже, он продолжит с сохранённого общего прогресса. При приглашении вам будут доступны для чтения все шесть блоков." + reminder,
       [button('📱 Вместе на этом телефоне','family-choose:shared','primary')],
-      [button('👤 Пригласить спортсмена','family-choose:invite')], [button('📚 Открыть курс','course')], [menu]);
+      [button('👤 Пригласить спортсмена','family-choose:invite')], [button('📚 Открыть курс','course')], [button('✨ Как получить максимум','course-tips')], [menu]);
   }
   return screen("Что дальше?\nРоль вашего аккаунта: " + roleNames[member.buyer_role] + "." + reminder,
     [button('▶️ Открыть курс', member.buyer_role === 'athlete' ? 'block:' + store.curriculum(member.id).lessons[0].id : 'course', 'primary')],
-    member.buyer_role === 'athlete' && [button('👨‍👩‍👧 Пригласить родителя','family:purchase')], [button('📄 Подтверждения','receipts'), menu]);
+    member.buyer_role === 'athlete' && [button('👨‍👩‍👧 Пригласить родителя','family:purchase')], [button('✨ Как получить максимум','course-tips')], [button('📄 Подтверждения','receipts'), menu]);
 }
 
 export function createLearningDialog(store, {
-  handlers = [], media = new Map(), botId = 0, onPurchase = () => {}, onFreePurchase = () => {}, onPaymentRequest = () => {}, needsPaymentContact = () => false,
+  handlers = [], media = new Map(), botId = 0, betaLegal, onPurchase = () => {}, onFreePurchase = () => {}, onPaymentRequest = () => {}, needsPaymentContact = () => false,
   isFamilyGuest = () => false, marketingEnabled = false, remindersEnabled = marketingEnabled, externalPayments = false, simulatedPayment = false, liveTestPayment = false, access = () => undefined,
 } = {}) {
   migrate(store, "dialog-1", `
@@ -217,6 +219,11 @@ export function createLearningDialog(store, {
       }
       case "id":
         return screen("ID вашего аккаунта: " + id, [menu]);
+      case "course-tips": {
+        const member=access(id);
+        return screen("✨ Как получить максимум\n\nСмотрите уроки по порядку, пробуйте упражнения на тренировках и возвращайтесь к материалам. Добавьте время тренировок, чтобы бот мог напомнить об упражнении перед тренировкой или спросить, как оно получилось, после неё. Его можно настроить сейчас или позже; напоминания можно изменить или выключить в настройках.",
+          member && ['athlete','shared'].includes(member.role) && [button('📅 Настроить расписание','training')], [button('Позже',member?'course':'start')], [button('⚙️ Настройки','settings')]);
+      }
       case "help":
         return screen("Начать можно с бесплатного урока. В «Правилах курса» описаны задания и доступ к блокам.", [rules, menu]);
     }
@@ -285,6 +292,11 @@ export function createLearningDialog(store, {
         if (action.startsWith("telegram:")) return;
         return screen("Личные данные этого аккаунта удалены. Для связи с организацией воспользуйтесь контактом на сайте.");
       }
+      const beta = betaLegal?.(id, action, input, context);
+      if (beta?.resumeStart) {
+        action = "start";
+        input = undefined;
+      } else if (beta) return beta;
       const isUpdate = Number.isSafeInteger(context.updateId);
       const user = context.user || {};
       const source = action === "start" && /^src_[a-z0-9_-]{1,48}$/i.test(input ?? "") ? input.slice(4) : undefined;
