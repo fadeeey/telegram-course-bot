@@ -30,7 +30,7 @@ test('AMD editing changes only the chosen field and protects reservations and co
  let now=1000000;const app=createLearningApplication(':memory:',{secret:'edit-test',now:()=>now,ownerIds:new Set([99])});t.after(()=>app.close());
  const s=app.store,h=(a,input)=>app.handle(99,a,input,ctx);const id=s.createPromo({code:'AMD-EDIT',campaign:'Старая',description:'Было',kind:'group',limit:5,expiresAt:now+99999999,fixedAmount:299900});
  for(const buyer of [1,2])s.observe({id:buyer});const first=s.checkout(1,{code:'AMD-EDIT',buyerRole:'athlete'});const orderBefore=s.one('SELECT * FROM orders WHERE id=?',first.id),promoBefore=s.one('SELECT * FROM promo_codes WHERE id=?',id);
- const detail=h('owner:promo:'+id);assert.match(detail.text,/Цена по коду: 2 999 ₽ · AMD Sports/);const start=h(button(detail,'owner:amd-edit:'));assert.match(start.text,/Название: Старая/);assert.match(start.text,/Что изменить/);
+ const detail=h('owner:promo:'+id);assert.match(detail.text,/С промокодом AMD Sports — 2 999 ₽/);const start=h(button(detail,'owner:amd-edit:'));assert.match(start.text,/Название: Старая/);assert.match(start.text,/Что изменить/);
  h('owner:amd-field:description');const confirmation=h('input','Новое описание');assert.match(confirmation.text,/Описание: Новое описание/);const token=button(confirmation,'owner:confirm:');
  // A concurrent edit of a different field must survive this confirmation.
  s.run('UPDATE promo_codes SET campaign=? WHERE id=?','Параллельное название',id);assert.match(h(token).text,/обновлена/);assert.match(h(token).text,/устарело/);
