@@ -26,15 +26,18 @@ test('limited AMD reservations remain atomic and expired codes reject new applic
  now=200;assert.throws(()=>s.offer(1,'AMD-LIMIT'),{code:'invalid_promo'});
 });
 
-test('AMD editing protects existing orders, reservations and confirmation',t=>{
+test('AMD editing changes only the chosen field and protects reservations and confirmation',t=>{
  let now=1000000;const app=createLearningApplication(':memory:',{secret:'edit-test',now:()=>now,ownerIds:new Set([99])});t.after(()=>app.close());
  const s=app.store,h=(a,input)=>app.handle(99,a,input,ctx);const id=s.createPromo({code:'AMD-EDIT',campaign:'Старая',description:'Было',kind:'group',limit:5,expiresAt:now+99999999,fixedAmount:299900});
- for(const buyer of [1,2])s.observe({id:buyer});const first=s.checkout(1,{code:'AMD-EDIT',buyerRole:'athlete'});const before=s.one('SELECT * FROM orders WHERE id=?',first.id);
- const detail=h('owner:promo:'+id);assert.match(detail.text,/Цена по коду: 2 999 ₽ · AMD Sports/);const start=h(button(detail,'owner:amd-edit:'));assert.match(start.text,/Текущее название: Старая/);
- h('input','Новая');h('input','Новое описание');h('input','1');const confirm=h('input','30');const token=button(confirm,'owner:confirm:');
- const second=s.checkout(2,{code:'AMD-EDIT',buyerRole:'athlete'});assert.match(h(token).text,/Лимит меньше/);assert.equal(s.one('SELECT campaign FROM promo_codes WHERE id=?',id).campaign,'Старая');
- s.checkout(2,{cancel:second.id});assert.match(h(token).text,/обновлена/);assert.match(h(token).text,/устарело/);assert.deepEqual(s.one('SELECT * FROM orders WHERE id=?',first.id),before);
- const updated=s.one('SELECT * FROM promo_codes WHERE id=?',id);assert.equal(updated.campaign,'Новая');assert.equal(updated.description,'Новое описание');assert.equal(updated.use_limit,1);assert.equal(updated.fixed_amount,299900);
- h('owner:amd-edit:'+id);h('input','Ещё');h('input','Описание');h('owner:amd-edit-unlimited');const pending=h('input','30');s.revokePromo(id);assert.match(h(button(pending,'owner:confirm:')).text,/недоступна/);assert.equal(s.one('SELECT revoked FROM promo_codes WHERE id=?',id).revoked,1);
+ for(const buyer of [1,2])s.observe({id:buyer});const first=s.checkout(1,{code:'AMD-EDIT',buyerRole:'athlete'});const orderBefore=s.one('SELECT * FROM orders WHERE id=?',first.id),promoBefore=s.one('SELECT * FROM promo_codes WHERE id=?',id);
+ const detail=h('owner:promo:'+id);assert.match(detail.text,/Цена по коду: 2 999 ₽ · AMD Sports/);const start=h(button(detail,'owner:amd-edit:'));assert.match(start.text,/Название: Старая/);assert.match(start.text,/Что изменить/);
+ h('owner:amd-field:description');const confirmation=h('input','Новое описание');assert.match(confirmation.text,/Описание: Новое описание/);const token=button(confirmation,'owner:confirm:');
+ // A concurrent edit of a different field must survive this confirmation.
+ s.run('UPDATE promo_codes SET campaign=? WHERE id=?','Параллельное название',id);assert.match(h(token).text,/обновлена/);assert.match(h(token).text,/устарело/);
+ const updated=s.one('SELECT * FROM promo_codes WHERE id=?',id);assert.deepEqual({...updated},{...promoBefore,campaign:'Параллельное название',description:'Новое описание'});assert.deepEqual(s.one('SELECT * FROM orders WHERE id=?',first.id),orderBefore);
+ h('owner:amd-edit:'+id);h('owner:amd-field:limit');const limitConfirm=h('input','1');const limitToken=button(limitConfirm,'owner:confirm:');const second=s.checkout(2,{code:'AMD-EDIT',buyerRole:'athlete'});assert.match(h(limitToken).text,/Лимит меньше/);assert.equal(s.one('SELECT use_limit FROM promo_codes WHERE id=?',id).use_limit,5);
+ s.checkout(2,{cancel:second.id});assert.match(h(limitToken).text,/обновлена/);assert.equal(s.one('SELECT use_limit FROM promo_codes WHERE id=?',id).use_limit,1);
+ h('owner:amd-edit:'+id);h('owner:amd-field:limit');const unlimited=h('owner:amd-edit-unlimited');assert.match(h(button(unlimited,'owner:confirm:')).text,/обновлена/);assert.equal(s.one('SELECT unlimited FROM promo_codes WHERE id=?',id).unlimited,1);
+ h('owner:amd-edit:'+id);h('owner:amd-field:days');const pending=h('input','30');s.revokePromo(id);assert.match(h(button(pending,'owner:confirm:')).text,/недоступна/);assert.equal(s.one('SELECT revoked FROM promo_codes WHERE id=?',id).revoked,1);
  assert.match(app.handle(99,'owner:amd-edit:'+id,undefined,{chatType:'group'}).text,/личном чате/);
 });
