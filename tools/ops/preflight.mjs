@@ -16,6 +16,7 @@ export async function preflight({ image, registry, contractFile, contentDir, env
   if (['paykeeper-live-test', 'paykeeper-live'].includes(contract.paymentMode) && !secretFile) throw Error('missing live payment configuration');
   if (secretFile) {
     const env = parseEnv(await readFile(secretFile, 'utf8'));
+    if (env.LEARNING_PAYKEEPER_SBP !== undefined && !['paykeeper-live', 'paykeeper-live-test'].includes(contract.paymentMode)) throw Error('SBP not allowed in this mode');
     if (contract.paymentMode === 'paykeeper-live-test') validateLiveTest(contract, env);
     else if (contract.paymentMode === 'paykeeper-live') (await import('../../src/runtime/live.mjs')).validateLive(contract, env);
     else if ((env.PAYKEEPER_LIVE_TEST_RUN_ID !== undefined || env.PAYKEEPER_LIVE_TEST_GUEST_ID !== undefined || env.PAYKEEPER_LIVE_TEST_SECOND_TESTER_ID !== undefined)) throw Error('live payment run is not allowed in this mode');

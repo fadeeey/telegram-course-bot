@@ -28,6 +28,7 @@ export function loadContract(env = process.env) {
   if (c.environment === 'production' && (c.courseMode !== 'learning' || c.paymentMode !== 'paykeeper-live')) fail();
   if (c.courseMode === 'learning' && c.paymentMode === 'none') fail();
   if (c.paymentMode === 'simulated' && (c.environment !== 'staging' || c.courseMode !== 'learning' || ['PAYKEEPER_TERMINAL_URL', 'PAYKEEPER_API_LOGIN', 'PAYKEEPER_API_PASSWORD', 'PAYKEEPER_POST_SECRET', 'PAYKEEPER_FISCAL_PROFILE', 'PAYKEEPER_DEMO_PREVIEW_TELEGRAM_ID', 'PAYKEEPER_DEMO_PREVIEW_METHOD'].some(key => env[key]))) fail();
+  if (env.LEARNING_PAYKEEPER_SBP !== undefined && !['paykeeper-live', 'paykeeper-live-test'].includes(c.paymentMode)) fail();
   if (c.paymentMode === 'paykeeper-live') validateLive(c, env);
   else if (env.PAYKEEPER_LIVE_CONFIRMED !== undefined) fail();
   if (c.paymentMode === 'paykeeper-live-test') validateLiveTest(c, env);

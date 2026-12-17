@@ -638,13 +638,13 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
         const { paykeeperLearningLiveClient } = await import("./paykeeper.mjs");
         const terminal = process.env.PAYKEEPER_TERMINAL_URL;
         const client = paykeeperLearningLiveClient({ terminal, login: process.env.PAYKEEPER_API_LOGIN, password: process.env.PAYKEEPER_API_PASSWORD, botUsername: bot.username, timeZone: process.env.PAYKEEPER_TIMEZONE, fiscalProfile });
-        payment = { mode: "paykeeper-live", method: "", terminal, client, fiscalProfile };
+        payment = { mode: "paykeeper-live", method: "", terminal, client, fiscalProfile, sbpEnabled: process.env.LEARNING_PAYKEEPER_SBP === "1" };
         config = { environment: "paykeeper-live" };
       } else if (liveTest) {
         const { paykeeperLearningLiveTestClient } = await import("./paykeeper.mjs");
         const terminal = process.env.PAYKEEPER_TERMINAL_URL;
         const client = paykeeperLearningLiveTestClient({ terminal, login: process.env.PAYKEEPER_API_LOGIN, password: process.env.PAYKEEPER_API_PASSWORD, botUsername: bot.username, timeZone: process.env.PAYKEEPER_TIMEZONE, fiscalProfile });
-        payment = { mode: "paykeeper-live-test", method: "", terminal, client, fiscalProfile, allowedOwner: liveTest.id, additionalAllowedOwner: liveTest.testerId };
+        payment = { mode: "paykeeper-live-test", method: "", terminal, client, fiscalProfile, allowedOwner: liveTest.id, additionalAllowedOwner: liveTest.testerId, sbpEnabled: process.env.LEARNING_PAYKEEPER_SBP === "1" };
         config = { environment: "paykeeper-live-test", standardPrice: 10000, amdPrice: 10000 };
       } else if (process.env.LEARNING_PAYMENT_MODE && !simulatedPayment) {
         const { paykeeperLearningSandboxClient } = await import("./paykeeper.mjs");
