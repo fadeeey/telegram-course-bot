@@ -185,6 +185,24 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
     if (!persistent) await activate(chat, sent);
   }
 
+  function sendLegalFiles(chat, files) {
+    const upload = new FormData();
+    upload.set("chat_id", String(chat));
+    upload.set("protect_content", "true");
+    const docs = files.map(({ title, text }, index) => {
+      const field = "legal_" + index;
+      upload.set(field, new Blob([text], { type: "text/plain;charset=utf-8" }), title + ".txt");
+      return { type: "document", media: "attach://" + field, caption: title };
+    });
+    if (docs.length === 1) {
+      upload.set("document", docs[0].media);
+      upload.set("caption", docs[0].caption);
+      return call("sendDocument", upload);
+    }
+    upload.set("media", JSON.stringify(docs));
+    return call("sendMediaGroup", upload);
+  }
+
   function editScreen(chat, message, { text, reply_markup, entities, link_preview_options }) {
     const target = { chat_id: chat, message_id: message.message_id, reply_markup };
     if (message.video || message.document) return call("editMessageCaption", { ...target, caption: text });
@@ -255,6 +273,7 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
   async function sendCommand(chat, action, input, context) {
     if (action !== "richdemo") {
       const content = await getScreen(chat, action === "start" && input === "payment" ? "course" : action, input, context);
+      if (content?.legalFiles) return sendLegalFiles(chat, content.legalFiles);
       if (content) {
         await sendText(chat, content);
         await retireTemporary?.(call, chat, navigation.get(chat)).catch(() => {});
@@ -324,7 +343,9 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
           if (learning && ['demo','demo:about'].includes(query.data) && content) traceOwnerEvent?.(chat, 'open_free', query.message.message_id);
           const hasMedia = query.message.video || query.message.document || navigation.clip?.(chat);
           const asset = content?.clip && media.get(content.clip);
-          if (learning && content?.documentClip) {
+          if (learning && content?.legalFiles) {
+            await sendLegalFiles(chat, content.legalFiles);
+          } else if (learning && content?.documentClip) {
             const clip = content.documentClip;
             if (media.get(clip)?.type !== "document") throw Object.assign(new Error("Конспект недоступен."), { status: 400 });
             if (query.data === "rules-accept") {
@@ -370,7 +391,7 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
           } else if (content && notice) await sendText(chat, content);
           else if (content) await editScreen(chat, query.message, content);
           else answer.text = "Эта кнопка устарела. Откройте меню командой /start.";
-          if (content) await retireTemporary?.(call, chat, navigation.get(chat)).catch(() => {});
+          if (content && !content.legalFiles) await retireTemporary?.(call, chat, navigation.get(chat)).catch(() => {});
         } catch (error) {
           if (error.status !== 400) throw error;
           if (!error.notModified) answer.text = "Не удалось обновить сообщение. Попробуйте ещё раз или отправьте /start.";
@@ -394,6 +415,8 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
         const action = match[1].toLowerCase();
         const input = match[3];
         if (action === "staff") return sendCommand(message.chat.id, "support-admin-list:0", undefined, context);
+        const document = action === "start" && /^legal_beta_([a-f0-9]{20})_(privacy|consent|offer)$/.exec(input);
+        if (document) return sendCommand(message.chat.id, `legal-beta:${document[1]}:document:${document[2]}`, undefined, context);
         const invitation = action === "start" && /^child_([A-Za-z0-9_-]{32})$/.exec(input);
         if (invitation) return sendCommand(message.chat.id, "child-start", invitation[1], context);
         const link = action === "start" && /^go_(course|help|habits|settings|tickets|training)$/.exec(input);
