@@ -232,5 +232,5 @@ export function openLearningStore(path, { now = Date.now, secret, config = {} } 
     run('INSERT OR IGNORE INTO learning_receipts VALUES(?,?,?,?,?)', `payment:${orderId}`, buyerId, 'payment', orderId, now());
     return one('SELECT * FROM enrollments WHERE id=?', id);
   });
-  return { db, now, config, secret, one, all, run, tx, close: () => db.close(), account, observe, event, curriculum, purchaseEligibility, createPromo, offer, pendingOrder, checkout, selectBuyerRole, pay, expire, transitionOrder, revokePromo: id => run('UPDATE promo_codes SET revoked=1 WHERE id=?', id) };
+  return { db, now, config, secret, one, all, run, tx, close: () => db.close(), account, observe, event, curriculum, purchaseEligibility, createPromo, promoUses, offer, pendingOrder, checkout, selectBuyerRole, pay, expire, transitionOrder, revokePromo: id => run('UPDATE promo_codes SET revoked=1 WHERE id=?', id) };
 }

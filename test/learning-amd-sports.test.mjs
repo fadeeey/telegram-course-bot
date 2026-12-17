@@ -14,7 +14,7 @@ test('owner creates independent unlimited AMD codes with per-code counts and ref
 });
 test('course tips are reachable without changing the existing setup reminder',t=>{
  const app=createLearningApplication(':memory:',{secret:'amd-test'});t.after(()=>app.close());app.store.observe({id:1});const order=app.store.checkout(1,{buyerRole:'athlete'});app.store.pay(1,order.id);
- const tips=app.handle(1,'course-tips');assert.match(tips.text,/Расписание помогает/);assert.ok(tips.reply_markup.inline_keyboard.flat().some(b=>b.callback_data==='training'));assert.ok(tips.reply_markup.inline_keyboard.flat().some(b=>b.text.includes('Позже')));
+ const tips=app.handle(1,'course-tips');assert.match(tips.text,/Добавьте время тренировок/);assert.ok(tips.reply_markup.inline_keyboard.flat().some(b=>b.callback_data==='training'));assert.ok(tips.reply_markup.inline_keyboard.flat().some(b=>b.text.includes('Позже')));
  assert.equal(app.store.one("SELECT count(*) n FROM outbox WHERE kind='training-setup'").n,0);
 });
 
@@ -24,4 +24,17 @@ test('limited AMD reservations remain atomic and expired codes reject new applic
  const order=s.checkout(1,{code:'AMD-LIMIT',buyerRole:'athlete'});assert.throws(()=>s.checkout(2,{code:'AMD-LIMIT'}),{code:'promo_exhausted'});
  s.checkout(1,{cancel:order.id});assert.equal(s.checkout(2,{code:'AMD-LIMIT',buyerRole:'athlete'}).amount,299900);
  now=200;assert.throws(()=>s.offer(1,'AMD-LIMIT'),{code:'invalid_promo'});
+});
+
+test('AMD editing protects existing orders, reservations and confirmation',t=>{
+ let now=1000000;const app=createLearningApplication(':memory:',{secret:'edit-test',now:()=>now,ownerIds:new Set([99])});t.after(()=>app.close());
+ const s=app.store,h=(a,input)=>app.handle(99,a,input,ctx);const id=s.createPromo({code:'AMD-EDIT',campaign:'Старая',description:'Было',kind:'group',limit:5,expiresAt:now+99999999,fixedAmount:299900});
+ for(const buyer of [1,2])s.observe({id:buyer});const first=s.checkout(1,{code:'AMD-EDIT',buyerRole:'athlete'});const before=s.one('SELECT * FROM orders WHERE id=?',first.id);
+ const detail=h('owner:promo:'+id);assert.match(detail.text,/Цена по коду: 2 999 ₽ · AMD Sports/);const start=h(button(detail,'owner:amd-edit:'));assert.match(start.text,/Текущее название: Старая/);
+ h('input','Новая');h('input','Новое описание');h('input','1');const confirm=h('input','30');const token=button(confirm,'owner:confirm:');
+ const second=s.checkout(2,{code:'AMD-EDIT',buyerRole:'athlete'});assert.match(h(token).text,/Лимит меньше/);assert.equal(s.one('SELECT campaign FROM promo_codes WHERE id=?',id).campaign,'Старая');
+ s.checkout(2,{cancel:second.id});assert.match(h(token).text,/обновлена/);assert.match(h(token).text,/устарело/);assert.deepEqual(s.one('SELECT * FROM orders WHERE id=?',first.id),before);
+ const updated=s.one('SELECT * FROM promo_codes WHERE id=?',id);assert.equal(updated.campaign,'Новая');assert.equal(updated.description,'Новое описание');assert.equal(updated.use_limit,1);assert.equal(updated.fixed_amount,299900);
+ h('owner:amd-edit:'+id);h('input','Ещё');h('input','Описание');h('owner:amd-edit-unlimited');const pending=h('input','30');s.revokePromo(id);assert.match(h(button(pending,'owner:confirm:')).text,/недоступна/);assert.equal(s.one('SELECT revoked FROM promo_codes WHERE id=?',id).revoked,1);
+ assert.match(app.handle(99,'owner:amd-edit:'+id,undefined,{chatType:'group'}).text,/личном чате/);
 });
