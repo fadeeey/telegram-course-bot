@@ -1,3 +1,4 @@
+import { privateUpdateFor, guestFlow, guestOutbound } from "./runtime/guest.mjs";
 import { mkdirSync, openAsBlob, readFileSync, renameSync, writeFileSync, lstatSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -563,7 +564,7 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
     username, previewId: demoId, previewMethod: process.env.PAYKEEPER_DEMO_PREVIEW_METHOD });
   const privateNamespace = privateSandboxNamespace({ paymentMode: process.env.LEARNING_PAYMENT_MODE, courseMode: process.env.TELEGRAM_COURSE_MODE || "off", previewId: demoId, previewMethod: process.env.PAYKEEPER_DEMO_PREVIEW_METHOD, terminalMode: process.env.PAYKEEPER_TERMINAL_MODE, terminal: process.env.PAYKEEPER_TERMINAL_URL, login: process.env.PAYKEEPER_API_LOGIN, password: process.env.PAYKEEPER_API_PASSWORD, confirmed: process.env.PAYKEEPER_SANDBOX_CONFIRMED, pstype: process.env.PAYKEEPER_SANDBOX_PSTYPE });
   const liveTest = contract?.paymentMode === "paykeeper-live-test" ? validateLiveTest(contract, process.env) : undefined;
-  if (!liveTest && process.env.PAYKEEPER_LIVE_TEST_RUN_ID !== undefined) throw new Error("Проверьте настройки реального платёжного теста.");
+  if (!liveTest && (process.env.PAYKEEPER_LIVE_TEST_RUN_ID !== undefined || process.env.PAYKEEPER_LIVE_TEST_GUEST_ID !== undefined)) throw new Error("Проверьте настройки реального платёжного теста.");
   const live = contract?.paymentMode === "paykeeper-live" ? validateLive(contract, process.env) : undefined;
   if (!live && process.env.PAYKEEPER_LIVE_CONFIRMED !== undefined) throw new Error("Проверьте настройки реальной оплаты.");
   const fiscalProfile = sandboxFiscalProfile(process.env.PAYKEEPER_FISCAL_PROFILE, Boolean(privateNamespace || liveTest || live));
@@ -703,16 +704,20 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
     const demoHandle = demoApp && telegramDialog(demoCall, bot.username, new Blob([payload], { type: "video/mp4" }), demoNavigation, {
       courseFlow: demoApp.handle, media, release: true, localApi, learning: true, retireTemporary: demoApp.outbox.retireTemporary, isInvoiceNotice: demoApp.isInvoiceNotice, isPaymentCheck: demoApp.isPaymentCheck, checkPayment: demoApp.checkPayment,
     });
-    const allowedLiveUpdate = update => {
-      const m = update.message, q = update.callback_query;
-      return (m?.chat?.type === "private" && m.chat.id === liveTest.id && m.from?.id === liveTest.id && m.from?.is_bot !== true) ||
-        (q?.message?.chat?.type === "private" && q.message.chat.id === liveTest.id && q.from?.id === liveTest.id && q.from?.is_bot !== true);
-    };
+    const allowedLiveUpdate = update => privateUpdateFor(update, liveTest.id) ||
+      (liveTest.guestId !== undefined && privateUpdateFor(update, liveTest.guestId));
+    const guestNavigation = new Map();
     const queueStateFile = liveTest ? join(liveQueueDir, "telegram-offset.json") : live ? join(learningStateDir, "telegram-offset.json") : stateFile;
     updateQueue = openUpdateQueue(join(liveTest ? liveQueueDir : live ? learningStateDir : stateDir, "telegram-updates-" + bot.id + ".sqlite"), bot.id, readOffset(queueStateFile, bot.id), liveTest ? { acceptUpdate: allowedLiveUpdate } : undefined);
     updateQueue.start(async (update) => {
       try {
         if (liveTest && !allowedLiveUpdate(update)) return;
+        if (liveTest?.guestId && privateUpdateFor(update, liveTest.guestId)) {
+          const guestCall = guestOutbound(call, liveTest.guestId, update.callback_query?.id);
+          const guestHandle = telegramDialog(guestCall, bot.username, new Blob([payload], { type: "video/mp4" }), guestNavigation, { courseFlow: guestFlow(media), media, release: true, localApi, learning: true });
+          await guestHandle(update);
+          return;
+        }
         const touchesDemo = demoHandle && (update.message?.chat?.id === Number(demoId) || update.callback_query?.message?.chat?.id === Number(demoId) || update.my_chat_member?.chat?.id === Number(demoId));
         if (touchesDemo) { if (previewTarget(update, Number(demoId))) await demoHandle(update); }
         else await handle(update);
