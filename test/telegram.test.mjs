@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { openNavigation, telegramClient, telegramDialog } from "../src/telegram.mjs";
+import { openNavigation, syncTelegramCommands, telegramClient, telegramDialog } from "../src/telegram.mjs";
 
 const chat = { id: 42, type: "private" };
 
@@ -284,4 +284,25 @@ test("learning notes come as a separate downloadable PDF after accepting rules",
   assert.equal(documents[0].body.document, "file:///tmp/notes-lesson-1.pdf");
   assert.equal(documents[0].body.protect_content, undefined);
   assert.equal(navigation.get(42), 11);
+});
+
+test("documents are registered only in the staging owner's private Telegram menu", async () => {
+  const run = async options => {
+    const calls = [];
+    await syncTelegramCommands(async (method, body) => calls.push({ method, ...body }), options);
+    return calls;
+  };
+  const contract = { environment: "staging", courseMode: "learning", paymentMode: "paykeeper-live-test" };
+  const staging = { release: true, contract, username: "MyCourseTestRoomBot", liveTest: { id: 42 }, ownerIds: new Set([42, 43]) };
+  const [common, owner] = await run(staging);
+  assert.deepEqual(common.scope, { type: "all_private_chats" });
+  assert.ok(common.commands.every(entry => entry.command !== "documents"));
+  assert.deepEqual(owner, {
+    method: "setMyCommands",
+    scope: { type: "chat", chat_id: 42 },
+    commands: [...common.commands, { command: "documents", description: "Документы курса" }],
+  });
+  assert.deepEqual(await run({ ...staging, contract: { ...contract, environment: "production" } }), [common]);
+  assert.deepEqual(await run({ ...staging, ownerIds: new Set([43]) }), [common]);
+  assert.deepEqual(await run({ ...staging, username: "AnotherTestBot" }), [common]);
 });

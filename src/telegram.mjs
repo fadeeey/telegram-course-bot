@@ -28,6 +28,20 @@ const commands = [
   { command: "help", description: "Помощь" },
   { command: "richdemo", description: "Проверить карточку урока" },
 ];
+export async function syncTelegramCommands(call, { release, contract, username, liveTest, ownerIds }) {
+  const available = release ? commands.filter(({ command }) => command !== "richdemo")
+    .map(command => command.command === "course" ? { ...command, description: "Программа и мои уроки" } : command) : commands;
+  await call("setMyCommands", { commands: available, scope: { type: "all_private_chats" } });
+  if (contract?.environment === "staging" && contract.courseMode === "learning" &&
+      contract.paymentMode === "paykeeper-live-test" && username?.toLowerCase() === "mycoursetestroombot" &&
+      Number.isSafeInteger(liveTest?.id) && ownerIds.has(liveTest.id)) {
+    await call("setMyCommands", {
+      commands: [...available, { command: "documents", description: "Документы курса" }],
+      scope: { type: "chat", chat_id: liveTest.id },
+    });
+  }
+}
+
 const textActions = new Set(["child-start", "confirm-child", "reject-child", "decline-message"]);
 const screens = {
   start: { text: "Здравствуйте! «Смелее к старту» — курс спортивной психологии для юных горнолыжников и их родителей. Начните с бесплатного деморолика.", reply_markup: menu },
@@ -707,8 +721,7 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
         console.warn("Telegram отклонил ответ: HTTP " + error.status + ".");
       }
     });
-    await call("setMyCommands", { commands: release ? commands.filter(({ command }) => command !== "richdemo")
-      .map((command) => command.command === "course" ? { ...command, description: "Программа и мои уроки" } : command) : commands, scope: { type: "all_private_chats" } });
+    await syncTelegramCommands(call, { release, contract, username: bot.username, liveTest, ownerIds });
     if (learningApp) stopWorker = learningApp.startWorker(restrictedCall);
     if (demoApp) stopDemoWorker = demoApp.startWorker(demoCall);
 
