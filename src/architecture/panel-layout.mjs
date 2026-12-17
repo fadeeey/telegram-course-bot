@@ -1,3 +1,5 @@
+export const overviewFitPadding = '4%';
+
 // Stable ELK inputs contain only topology and rounded geometry, never selection or viewport.
 const round=n=>Math.round(Number(n)||0);
 export function normalizeMeasure(value){return {width:round(value.width),height:round(value.height),ports:Object.fromEntries(Object.entries(value.ports||{}).sort(([a],[b])=>a.localeCompare(b)).map(([id,p])=>[id,{x:round(p.x),y:round(p.y)}]))};}
