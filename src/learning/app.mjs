@@ -78,10 +78,10 @@ export function createLearningApplication(path, {
         return existingInvoiceSbpLink({ terminal: payment.terminal, invoiceId: invoice.invoice, fetcher: payment.sbpFetcher }).then(link => {
           const current = activeSbpInvoice(id, sbp[1], sbp[2]);
           if (!current || current.invoice !== invoice.invoice) return screen("Счёт недоступен. Откройте заказ снова.", [menu]);
-          return screen("Откройте ссылку СБП. Если платёжная страница не открывается, отключите VPN.", [{ text: "Открыть СБП", url: link }], [{ text: "💳 Перейти к оплате", url: current.url }], [menu]);
+          return screen("Откройте ссылку СБП. При включённом VPN страница оплаты картой или переход в банк через СБП могут не открыться.", [{ text: "Открыть СБП", url: link }], [{ text: "💳 Оплатить картой", url: current.url }], [menu]);
         }).catch(() => {
           const current = activeSbpInvoice(id, sbp[1], sbp[2]);
-          return current ? screen("СБП сейчас недоступна. Используйте обычную оплату; если страница не открывается, отключите VPN.", [{ text: "💳 Перейти к оплате", url: current.url }], [menu]) : screen("Счёт недоступен. Откройте заказ снова.", [menu]);
+          return current ? screen("СБП сейчас недоступна. Используйте оплату картой.", [{ text: "💳 Оплатить картой", url: current.url }], [menu]) : screen("Счёт недоступен. Откройте заказ снова.", [menu]);
         });
       }
       if (["demo-preview", "public-demo", "sandbox"].includes(payment.mode) && args[1] === "start" && args[2] === "payment") args[1] = "course";
@@ -100,8 +100,8 @@ export function createLearningApplication(path, {
       const ready = invoice.invoice && invoice.expires_at > store.now();
       if (!ready) wakePayment();
       const showCheck = invoice && (invoice.issue_error || store.now() - invoice.created_at >= 90_000);
-      return screen(ready ? (payment.mode === "demo-preview" ? (payment.method === "card" ? "Тестовая карта PayKeeper, 10 ₽ условно. На шлюзе используйте заполненные тестовые данные, пройдите капчу и завершите оплату. После подтверждения бот пришлёт уведомление и откроет курс." : "Тестовый СБП, 10 ₽ условно. На шлюзе пройдите капчу и завершите оплату. После подтверждения бот откроет курс.") : (sbpEnabled ? "Счёт готов. Если платёжная страница не открывается, отключите VPN. После подтверждения оплаты бот откроет курс." : "Счёт готов. После подтверждения оплаты бот пришлёт сообщение и откроет курс.")) : (invoice?.issue_error && invoice.issue_attempted ? "Статус счёта уточняется. Если ссылка не появится, обратитесь в поддержку: повторное создание не выполняется." : "Счёт готовится и проверяется. Бот пришлёт ссылку, когда она будет готова."),
-        ready && [{ text: "💳 Перейти к оплате", url: invoice.url }],
+      return screen(ready ? (payment.mode === "demo-preview" ? (payment.method === "card" ? "Тестовая карта PayKeeper, 10 ₽ условно. На шлюзе используйте заполненные тестовые данные, пройдите капчу и завершите оплату. После подтверждения бот пришлёт уведомление и откроет курс." : "Тестовый СБП, 10 ₽ условно. На шлюзе пройдите капчу и завершите оплату. После подтверждения бот откроет курс.") : (sbpEnabled ? "Счёт готов. При включённом VPN страница оплаты картой или переход в банк через СБП могут не открыться. После подтверждения оплаты бот откроет курс." : "Счёт готов. После подтверждения оплаты бот пришлёт сообщение и откроет курс.")) : (invoice?.issue_error && invoice.issue_attempted ? "Статус счёта уточняется. Если ссылка не появится, обратитесь в поддержку: повторное создание не выполняется." : "Счёт готовится и проверяется. Бот пришлёт ссылку, когда она будет готова."),
+        ready && [{ text: sbpEnabled ? "💳 Оплатить картой" : "💳 Перейти к оплате", url: invoice.url }],
         ready && sbpEnabled && [sbpButton(role, orderId)],
         showCheck && [button("Проверить оплату", "provider-" + role + ":" + orderId)],
         [button("Назад", "order-view:" + orderId)], [menu]);
@@ -165,7 +165,7 @@ export function createLearningApplication(path, {
             if (job.kind === "payment-invoice") {
               const invoice = store.one("SELECT i.* FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id WHERE i.order_id=? AND i.owner_id=? AND i.invoice IS NOT NULL AND i.expires_at>? AND o.expires_at>? AND o.status='pending' AND o.buyer_id=i.owner_id AND o.amount=i.amount AND i.currency='RUB' AND o.buyer_role=i.buyer_role", job.data.order_id, job.recipient, store.now(), store.now());
               if (!invoice) return;
-              return { text: sbpEnabled ? "Счёт готов. Если платёжная страница не открывается, отключите VPN. После оплаты бот откроет курс." : "Счёт готов. После оплаты бот откроет курс.", reply_markup: { inline_keyboard: [[{ text: "💳 Перейти к оплате", url: invoice.url }], ...(sbpEnabled && (!liveTest || invoice.amount === 10000) ? [[sbpButton(invoice.buyer_role, invoice.order_id)]] : []), [button("Статус счёта", "provider-" + invoice.buyer_role + ":" + invoice.order_id)]] } };
+              return { text: sbpEnabled ? "Счёт готов. При включённом VPN страница оплаты картой или переход в банк через СБП могут не открыться. После оплаты бот откроет курс." : "Счёт готов. После оплаты бот откроет курс.", reply_markup: { inline_keyboard: [[{ text: sbpEnabled ? "💳 Оплатить картой" : "💳 Перейти к оплате", url: invoice.url }], ...(sbpEnabled && (!liveTest || invoice.amount === 10000) ? [[sbpButton(invoice.buyer_role, invoice.order_id)]] : []), [button("Статус счёта", "provider-" + invoice.buyer_role + ":" + invoice.order_id)]] } };
             }
             if (job.kind === "grant-open") {
               const access = family.access(job.recipient);
