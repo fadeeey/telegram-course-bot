@@ -60,7 +60,7 @@ export function purchaseCompleteScreen(store, member, remindersEnabled = false) 
 }
 
 export function createLearningDialog(store, {
-  handlers = [], media = new Map(), botId = 0, onPurchase = () => {}, onFreePurchase = () => {}, onPaymentRequest = () => {}, needsPaymentContact = () => false,
+  handlers = [], media = new Map(), botId = 0, betaLegal, onPurchase = () => {}, onFreePurchase = () => {}, onPaymentRequest = () => {}, needsPaymentContact = () => false,
   isFamilyGuest = () => false, marketingEnabled = false, remindersEnabled = marketingEnabled, externalPayments = false, simulatedPayment = false, liveTestPayment = false, access = () => undefined,
 } = {}) {
   migrate(store, "dialog-1", `
@@ -292,6 +292,11 @@ export function createLearningDialog(store, {
         if (action.startsWith("telegram:")) return;
         return screen("Личные данные этого аккаунта удалены. Для связи с организацией воспользуйтесь контактом на сайте.");
       }
+      const beta = betaLegal?.(id, action, input, context);
+      if (beta?.resumeStart) {
+        action = "start";
+        input = undefined;
+      } else if (beta) return beta;
       const isUpdate = Number.isSafeInteger(context.updateId);
       const user = context.user || {};
       const source = action === "start" && /^src_[a-z0-9_-]{1,48}$/i.test(input ?? "") ? input.slice(4) : undefined;

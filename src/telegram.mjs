@@ -179,19 +179,19 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
     }
   }
 
-  async function sendText(chat, { text, reply_markup, persistent, entities }) {
-    const sent = await call("sendMessage", { chat_id: chat, text, reply_markup, ...(entities ? { entities } : {}),
+  async function sendText(chat, { text, reply_markup, persistent, entities, link_preview_options }) {
+    const sent = await call("sendMessage", { chat_id: chat, text, reply_markup, ...(entities ? { entities } : {}), ...(link_preview_options ? { link_preview_options } : {}),
       ...(courseFlow ? { protect_content: true } : {}) });
     if (!persistent) await activate(chat, sent);
   }
 
-  function editScreen(chat, message, { text, reply_markup, entities }) {
+  function editScreen(chat, message, { text, reply_markup, entities, link_preview_options }) {
     const target = { chat_id: chat, message_id: message.message_id, reply_markup };
     if (message.video || message.document) return call("editMessageCaption", { ...target, caption: text });
     if (message.rich_message) {
       return call("editMessageText", { ...target, rich_message: { blocks: [{ type: "paragraph", text }] } });
     }
-    return call("editMessageText", { ...target, text, ...(entities ? { entities } : {}) });
+    return call("editMessageText", { ...target, text, ...(entities ? { entities } : {}), ...(link_preview_options ? { link_preview_options } : {}) });
   }
 
   async function showMedia(chat, message, { clip, text: caption, reply_markup, restricted, downloadable }) {
@@ -581,6 +581,8 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
   try {
     if (learning) {
       const { createLearningApplication } = await import("./learning/app.mjs");
+      const { createLegalDocuments } = await import("./learning/legal.mjs");
+      const legalDocuments = createLegalDocuments(contract, process.env.TELEGRAM_DEPLOY_CONTRACT);
       const adminIds = new Set((process.env.LEARNING_ADMIN_IDS || "").split(",").map((value) => Number(value.trim())).filter((id) => Number.isSafeInteger(id) && id > 0));
       ownerIds = learningOwnerIds(process.env.LEARNING_OWNER_IDS);
       const notifications = learningNotificationSettings(process.env.LEARNING_REMINDERS);
@@ -614,7 +616,7 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
       }
       if (simulatedPayment) config = { environment: "learning-simulated-staging" };
       learningApp = createLearningApplication(join(learningStateDir, "telegram-learning-" + bot.id + ".sqlite"), {
-        secret, botId: bot.id, username: bot.username, media, adminIds, ownerIds, enabled: notifications.marketingEnabled, remindersEnabled: notifications.remindersEnabled, payment, config, simulatedPayment,
+        secret, botId: bot.id, username: bot.username, media, legalDocuments, adminIds, ownerIds, enabled: notifications.marketingEnabled, remindersEnabled: notifications.remindersEnabled, payment, config, simulatedPayment,
         excludedRecipient: demoId ? Number(demoId) : undefined,
       });
       if (demoId) {

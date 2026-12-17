@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { button, help, menu, migrate, requireThat, screen } from './ui.mjs';
+import { legalScreen } from './legal.mjs';
 const categories={general:'Обращение в поддержку',psychology:'Вопрос психологу',difficulty:'Сложности с прохождением',technical:'Технический вопрос',organization:'Организационный вопрос',feedback:'Отзыв'};
-export function createSupport(store,{family,outbox,adminIds=new Set(),draftProvider,homeworkView}={}){
+export function createSupport(store,{family,outbox,adminIds=new Set(),draftProvider,homeworkView,legalDocuments}={}){
   const {one,all,run,tx,now}=store;
   migrate(store,'support-1',`
     CREATE TABLE support_roles(account_id INTEGER NOT NULL,role TEXT NOT NULL,PRIMARY KEY(account_id,role)) STRICT;
@@ -106,9 +107,12 @@ export function createSupport(store,{family,outbox,adminIds=new Set(),draftProvi
     [button("Назад", token ? "support-list:" + token + ":" + listPage : staff ? "support-admin-list:0" : "tickets"), menu]);
   }
   function handle({id,action,input,form,begin,clear,context={}}){
-    const relevant=['help','tickets','admin','privacy'].includes(action)||action.startsWith('support-')||(action==='input'&&form?.kind?.startsWith('support-'));
+    const legal = action === 'legal' || action.startsWith('legal:');
+    const relevant=legal||['help','tickets','admin','privacy'].includes(action)||action.startsWith('support-')||(action==='input'&&form?.kind?.startsWith('support-'));
     if(!relevant)return;requireThat(!context.chatType||context.chatType==='private','Обращения доступны только в личном чате.');requireThat(!context.chat?.type||context.chat.type==='private','Обращения доступны только в личном чате.');
-    const categoryScreen = token => screen('Поддержка поможет с общими, техническими и организационными вопросами. На общем аккаунте историю обращений видят все, у кого есть к нему доступ.',[button('Написать в поддержку',`support-ask${token?':'+token:''}`)],[button('Мои обращения',token?`support-list:${token}:0`:'tickets')],[button('Данные и удаление',token?`support-privacy:${token}`:'privacy')],...(token?[[button('Назад',`support-back:${token}`)]]:[]),[menu]);
+    if (legal) return legalScreen(legalDocuments?.(), action);
+    const categoryScreen = token => screen('Поддержка поможет с общими, техническими и организационными вопросами. На общем аккаунте историю обращений видят все, у кого есть к нему доступ.',[button('Написать в поддержку',`support-ask${token?':'+token:''}`)],[button('Мои обращения',token?`support-list:${token}:0`:'tickets')],[button('Данные и удаление',token?`support-privacy:${token}`:'privacy')],...(token?[[button('Назад',`support-back:${token}`)]]:[]),
+      !token && legalDocuments?.()?.status === 'approved' && [button('📄 Документы курса','legal')],[menu]);
     const stale = () => screen('Этот экран устарел. Откройте актуальное меню.',[menu]);
     const validContext = token => {
       if(!token || !['support-homework','support-more'].includes(form?.kind) || form.token!==token || !form.blockId || !form.enrollmentId) return false;
