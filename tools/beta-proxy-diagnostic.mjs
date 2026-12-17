@@ -8,7 +8,7 @@ const external = 'https://bank-fixture.invalid/auth';
 function fixture(req, res) {
   switch (req.url) {
     case '/beta-proxy/bill/': return res.writeHead(302, { location: '/beta-proxy/form/' }).end();
-    case '/beta-proxy/form/': return res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<!doctype html><html lang="ru"><meta charset="utf-8"><link rel="stylesheet" href="/beta-proxy/style.css"><title>Диагностика маршрута</title><h1>Синтетическая диагностика</h1><p>Это заглушка без формы, данных карты и оплаты.</p><a href="/beta-proxy/redirect/">Показать внешний переход</a></html>');
+    case '/beta-proxy/form/': return res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<!doctype html><html lang="ru"><meta charset="utf-8"><link rel="stylesheet" href="/beta-proxy/style.css"><title>Диагностика маршрута</title><h1>Проверка маршрута</h1><p>Переход покажет, где заканчивается соединение через этот сайт. Платёжные данные здесь не вводятся.</p><a href="/beta-proxy/redirect/">Показать внешний переход</a></html>');
     case '/beta-proxy/style.css': return res.writeHead(200, { 'content-type': 'text/css; charset=utf-8' }).end('body { font: 1rem system-ui; margin: 2rem; }');
     case '/beta-proxy/redirect/': return res.writeHead(302, { location: external }).end();
     default: return res.writeHead(404).end();
@@ -67,7 +67,7 @@ export async function smokeBetaProxyDiagnostic(service) {
   const arbitrary = await request('/beta-proxy/form/?target=https://outside.invalid');
   const checks = {
     local_redirect: bill.status === 302 && bill.headers.get('location') === '/beta-proxy/form/',
-    synthetic_page: form.status === 200 && body.includes('Синтетическая диагностика') && !/<(form|input)\b/i.test(body),
+    synthetic_page: form.status === 200 && body.includes('Проверка маршрута') && !/<(form|input)\b/i.test(body),
     asset: asset.status === 200 && (asset.headers.get('content-type') ?? '').startsWith('text/css'),
     external_redirect_only: redirect.status === 302 && redirect.headers.get('location') === external,
     head: head.status === 200 && await head.text() === '',

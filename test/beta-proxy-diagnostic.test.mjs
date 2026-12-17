@@ -12,7 +12,7 @@ test('synthetic route stays local until a visible external redirect', async t =>
   const service = await startBetaProxyDiagnostic(options); t.after(() => service.close());
   assert.match(service.localUrl, /^http:\/\/127\.0\.0\.1:/); assert.equal(service.publicUrl, 'https://staging.example.test/beta-proxy/bill/');
   const bill = await fetch(service.localUrl, { redirect: 'manual' }); assert.equal(bill.status, 302); assert.equal(bill.headers.get('location'), '/beta-proxy/form/');
-  const page = await fetch(service.localUrl); const html = await page.text(); assert.match(html, /Синтетическая диагностика/); assert.doesNotMatch(html, /<(form|input)\b/i);
+  const page = await fetch(service.localUrl); const html = await page.text(); assert.match(html, /Проверка маршрута/); assert.doesNotMatch(html, /<(form|input)\b/i);
   const css = await fetch(new URL('/beta-proxy/style.css', service.localUrl)); assert.match(css.headers.get('content-type'), /text\/css/);
   const hop = await fetch(new URL('/beta-proxy/redirect/', service.localUrl), { redirect: 'manual' }); assert.equal(hop.status, 302); assert.equal(hop.headers.get('location'), 'https://bank-fixture.invalid/auth');
   const head = await fetch(service.localUrl, { method: 'HEAD' }); assert.equal(head.status, 200); assert.equal(await head.text(), '');
