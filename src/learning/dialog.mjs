@@ -292,10 +292,11 @@ export function createLearningDialog(store, {
         if (action.startsWith("telegram:")) return;
         return screen("Личные данные этого аккаунта удалены. Для связи с организацией воспользуйтесь контактом на сайте.");
       }
-      const beta = betaLegal?.(id, action, input, context);
-      if (beta?.resumeStart) {
-        action = "start";
-        input = undefined;
+      const beta = betaLegal?.route(id, action, input, context);
+      if (beta?.resume) {
+        ({ action, input } = beta.resume);
+        const next = betaLegal.route(id, action, input, context);
+        if (next) return next;
       } else if (beta) return beta;
       const isUpdate = Number.isSafeInteger(context.updateId);
       const user = context.user || {};

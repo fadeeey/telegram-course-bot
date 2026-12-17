@@ -410,7 +410,7 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
     if (learning) {
       if (message.from?.id !== message.chat.id || message.from?.is_bot) return;
       const context = { user: message.from, updateId: update.update_id, chatType: message.from?.id === message.chat.id ? "private" : undefined, chat: { id: message.chat.id, type: "private" } };
-      const match = /^\/(start|course|help|settings|admin|staff|id)(?:@([A-Za-z0-9_]+))?(?:\s+(\S+))?$/i.exec(text);
+      const match = /^\/(start|course|help|settings|admin|staff|id|documents)(?:@([A-Za-z0-9_]+))?(?:\s+(\S+))?$/i.exec(text);
       if (match && (!match[2] || match[2].toLowerCase() === username.toLowerCase())) {
         const action = match[1].toLowerCase();
         const input = match[3];
