@@ -258,3 +258,49 @@ test('production ignores the staging bundle and serves only current approved doc
   assert.ok(!buttons(detail).some(b => /mark|continue/.test(b.callback_data)));
   assert.equal(handle('legal-beta:abcd:mark:offer'), undefined);
 });
+
+test('two staging testers give separate assent and get separate fixed-amount invoices', async t => {
+  const submitted = [];
+  const terminal = 'https://terminal.example.invalid';
+  const client = {
+    createInvoice: async invoice => {
+      submitted.push(invoice);
+      const id = String(123 + submitted.length);
+      return { id, url: terminal + '/bill/' + id };
+    },
+  };
+  const payment = { mode: 'paykeeper-live-test', terminal, client, method: '',
+    fiscalProfile: 'service_full_no_vat', allowedOwner: 42, additionalAllowedOwner: 54 };
+  const { app, put } = setup(t, 'staging', 'MyCourseTestRoomBot', {
+    payment, now: () => day, config: { standardPrice: 10000 },
+  });
+  put(draft);
+  const act = (id, action, input) => app.handle(id, action, input, { ...privateChat(id), user: { id } });
+  assert.equal(app.handle(54, 'start', undefined, { ...privateChat(54), user: { id: 42 } }), undefined);
+  assert.equal(act(55, 'start'), undefined);
+  for (const id of [42, 54]) {
+    const registration = act(id, 'start');
+    assert.equal(registration.text, consentText);
+    await act(id, confirm(registration));
+    const offer = act(id, 'checkout');
+    assert.equal(offer.text, offerText);
+    await act(id, confirm(offer));
+    const order = app.store.pendingOrder(id);
+    assert.equal(order.amount, 10000);
+    await act(id, 'buy-role:' + order.id + ':athlete');
+    const contact = await act(id, 'provider-athlete:' + order.id);
+    assert.match(contact.text, /Введите email или телефон для чека/);
+    await act(id, 'input', 'fixture-' + id + '@example.invalid');
+  }
+  assert.match((await act(54, 'admin')).text, /только владельцу/);
+  assert.match((await act(42, 'admin')).text, /Панель владельца/);
+  app.outbox.enqueue({ key: 'unrelated', recipient: 55, kind: 'reply', dueAt: day - 1 });
+  await app.payments.reconcile();
+  assert.deepEqual(submitted.map(i => [i.owner_id, i.amount, i.currency]), [[42, 10000, 'RUB'], [54, 10000, 'RUB']]);
+  assert.notEqual(submitted[0].ref, submitted[1].ref);
+  assert.equal(app.store.all('SELECT id FROM enrollments').length, 0);
+  const recipients = [];
+  await app.outbox.tick(async (_method, params) => { recipients.push(params.chat_id); }, app.prepareNotice);
+  assert.deepEqual(recipients.sort(), [42, 54]);
+  assert.equal(app.store.one("SELECT attempts FROM outbox WHERE key='unrelated'").attempts, 0);
+});

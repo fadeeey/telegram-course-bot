@@ -21,7 +21,12 @@ export function createLearningApplication(path, {
   const store = openLearningStore(path, { secret, now, config });
   try {
     let support;
-    const outbox = createOutbox(store, { authorizeReconciliation: id => support?.authorized(id, "orders") === true, excludedRecipient });
+    const liveTest = payment?.mode === "paykeeper-live-test";
+    const additionalTester = liveTest ? payment.additionalAllowedOwner : undefined;
+    const liveTesterIds = liveTest ? new Set([payment.allowedOwner]) : undefined;
+    if (additionalTester !== undefined) liveTesterIds.add(additionalTester);
+    const allowed = id => !liveTesterIds || liveTesterIds.has(id);
+    const outbox = createOutbox(store, { authorizeReconciliation: id => support?.authorized(id, "orders") === true, excludedRecipient, allowedRecipients: liveTesterIds });
     const family = createFamily(store, { username, remindersEnabled, authorizeRepair: (id) => support?.authorized(id, "orders") });
     const grants = createGrants(store, { family, outbox, authorize: id => ownerIds.has(id) });
     const profiles = createProfiles(store, family.access);
@@ -44,8 +49,8 @@ export function createLearningApplication(path, {
         outbox.enqueue({ key: `training-setup:${member.id}:${id}`, recipient: id, kind: "training-setup", dueAt: paidAt + 7 * day, expiresAt: paidAt + 8 * day, data: { enrollment_id: member.id } });
       }
     };
-    const betaLegal = createBetaLegalFlow(store, { legalDocuments, ownerIds, username });
-    const payments = payment ? learningPaykeeper(store, payment, { onPurchase, canIssue: betaLegal?.canIssue,
+    const betaLegal = createBetaLegalFlow(store, { legalDocuments, ownerIds, username, additionalTester });
+    const payments = payment ? learningPaykeeper(store, payment, { onPurchase, canIssue: betaLegal?.canIssue ?? (additionalTester === undefined ? undefined : id => id !== additionalTester),
       onInvoice: (id, orderId) => outbox.enqueue({ key: `payment-invoice:${orderId}`, recipient: id, kind: "payment-invoice", data: { order_id: orderId } }),
       onReceipt: (id, orderId) => outbox.enqueue({ key: `payment-receipt:${orderId}`, recipient: id, kind: "payment-receipt", data: { order_id: orderId } }),
     }) : undefined;
@@ -67,7 +72,7 @@ export function createLearningApplication(path, {
       const { orderId, role } = result.paymentRequest;
       const invoice = store.one("SELECT * FROM learning_provider_invoices WHERE order_id=?", orderId);
       const order = store.one("SELECT * FROM orders WHERE id=? AND buyer_id=?", orderId, result.paymentRequest.owner);
-      if (!invoice || !order || order.status !== 'pending' || order.expires_at <= store.now() || invoice.owner_id !== order.buyer_id || invoice.order_id !== order.id || invoice.amount !== order.amount || invoice.currency !== 'RUB' || invoice.buyer_role !== order.buyer_role || invoice.buyer_role !== role) {
+      if (!invoice || !order || (liveTest && order.amount !== 10000) || order.status !== 'pending' || order.expires_at <= store.now() || invoice.owner_id !== order.buyer_id || invoice.order_id !== order.id || invoice.amount !== order.amount || invoice.currency !== 'RUB' || invoice.buyer_role !== order.buyer_role || invoice.buyer_role !== role) {
         return screen("Вариант оплаты изменился. Отмените этот заказ и создайте новый счёт.", [button("Отменить заказ", "void:" + orderId)], [menu]);
       }
       const ready = invoice.invoice && invoice.expires_at > store.now();
@@ -83,7 +88,9 @@ export function createLearningApplication(path, {
       return result;
     };
     const handle = (id, action, input, context) => {
-      if (payment?.mode === "paykeeper-live-test" && id !== payment.allowedOwner) return;
+      if (!allowed(id)) return;
+      if (additionalTester !== undefined && id === additionalTester && (!betaLegal || context?.chatType !== "private" ||
+        context.chat?.type !== "private" || context.chat.id !== id || context.user?.id !== id || context.user.is_bot === true)) return;
       const deepBlock = /^deep-block:([A-Za-z0-9_-]{1,55})$/.exec(action);
       const token = deepBlock && /^h_([a-f0-9]{32})$/.exec(deepBlock[1]);
       if (token) {
@@ -97,7 +104,7 @@ export function createLearningApplication(path, {
     };
 
     function isPaymentCheck(id, action) {
-      if (!payments || (payment.mode === "paykeeper-live-test" && id !== payment.allowedOwner)) return false;
+      if (!payments || !allowed(id)) return false;
       const match = /^provider-(parent|athlete):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(action ?? '');
       if (!match) return false;
       return Boolean(store.one(`SELECT 1 FROM orders o JOIN learning_provider_invoices i ON i.order_id=o.id
@@ -111,7 +118,7 @@ export function createLearningApplication(path, {
     }
 
     function isInvoiceNotice(id, messageId, action) {
-      if (!payments || (payment.mode === "paykeeper-live-test" && id !== payment.allowedOwner) ||
+      if (!payments || !allowed(id) ||
           !Number.isSafeInteger(messageId) || messageId <= 0 || typeof action !== "string") return false;
       const match = /^provider-(parent|athlete):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(action);
       if (!match) return false;
@@ -126,6 +133,7 @@ export function createLearningApplication(path, {
     }
 
     function prepareNotice(job) {
+            if (!allowed(job.recipient)) return;
             if (job.kind === "payment-receipt") {
               const receipt = store.one("SELECT i.receipt_url FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id WHERE i.order_id=? AND i.owner_id=? AND i.receipt_url IS NOT NULL AND o.status='paid'", job.data.order_id, job.recipient);
               if (!receipt) return;

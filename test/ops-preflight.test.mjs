@@ -64,7 +64,14 @@ test('live-test preflight requires staging contract and protected valid configur
     await writeFile(secretFile, valid); assert.equal((await preflight(args)).paymentMode, 'paykeeper-live-test');
     await writeFile(secretFile, valid + 'PAYKEEPER_LIVE_TEST_RUN_ID=sbp-2\n'); assert.equal((await preflight(args)).paymentMode, 'paykeeper-live-test');
     await writeFile(secretFile, valid + 'PAYKEEPER_LIVE_TEST_RUN_ID=../bad\n'); await assert.rejects(preflight(args));
+    const secondTester = 'PAYKEEPER_LIVE_TEST_SECOND_TESTER_ID=54\n';
+    await writeFile(secretFile, valid + secondTester);
+    await assert.rejects(preflight(args));
+    c.bot.username = 'MyCourseTestRoomBot';
+    await writeFile(contractFile, JSON.stringify(c));
+    assert.equal((await preflight(args)).paymentMode, 'paykeeper-live-test');
     c.paymentMode = 'sandbox'; await writeFile(contractFile, JSON.stringify(c)); await writeFile(secretFile, 'PAYKEEPER_LIVE_TEST_RUN_ID=sbp-2\n'); await assert.rejects(preflight(args));
+    await writeFile(secretFile, secondTester); await assert.rejects(preflight(args));
     c.paymentMode = 'paykeeper-live-test'; await writeFile(contractFile, JSON.stringify(c));
     await writeFile(secretFile, valid + 'PAYKEEPER_SANDBOX_CONFIRMED=1\n'); await assert.rejects(preflight(args));
     await writeFile(secretFile, valid.replace('PAYKEEPER_LIVE_TEST_TELEGRAM_ID=11', 'PAYKEEPER_LIVE_TEST_TELEGRAM_ID=0')); await assert.rejects(preflight(args));

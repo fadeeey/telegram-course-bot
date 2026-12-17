@@ -105,3 +105,14 @@ test('independent live profiles generate distinct provider order references', ()
     assert.match(refs[0],/^KURS-[0-9a-f-]{36}$/);assert.notEqual(refs[0],refs[1]);
   } finally {for(const app of apps)app.close();}
 });
+
+test('second tester is an independent opt-in for the named staging bot', () => {
+  const staging = { ...contract, bot: { username: 'MyCourseTestRoomBot' } };
+  const optIn = { ...env, PAYKEEPER_LIVE_TEST_SECOND_TESTER_ID: '54', PAYKEEPER_LIVE_TEST_GUEST_ID: '55' };
+  assert.deepEqual(validateLiveTest(staging, optIn), { id: 11, testerId: 54, guestId: 55, origin: 'https://merchant.example' });
+  assert.throws(() => validateLiveTest(contract, optIn));
+  for (const id of ['', '11', '55', '54,56', '0', '054']) {
+    assert.throws(() => validateLiveTest(staging, { ...optIn, PAYKEEPER_LIVE_TEST_SECOND_TESTER_ID: id }));
+  }
+  assert.throws(() => validateLiveTest({ ...staging, environment: 'production' }, optIn));
+});
