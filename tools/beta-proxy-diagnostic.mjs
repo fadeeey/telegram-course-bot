@@ -25,7 +25,8 @@ function validateOrigin(value) {
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) throw new Error('BETA_PROXY_HTTPS_ORIGIN must be an HTTPS origin');
   return parsed.origin;
 }
-export async function startBetaProxyDiagnostic({ staging, httpsOrigin, port = 0 } = {}) {
+export async function startBetaProxyDiagnostic({ staging, httpsOrigin, port = 0, environment = process.env.NODE_ENV } = {}) {
+  if (environment === 'production') throw new Error('Production is prohibited');
   if (staging !== '1') throw new Error('BETA_PROXY_STAGING=1 is required');
   const publicOrigin = validateOrigin(httpsOrigin);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid port');
@@ -53,8 +54,35 @@ export async function startBetaProxyDiagnostic({ staging, httpsOrigin, port = 0 
   } catch (error) { await new Promise(resolve => upstream.server.close(resolve)); throw error; }
   return { localUrl: proxy.origin + '/beta-proxy/bill/', publicUrl: publicOrigin + '/beta-proxy/bill/', async close() { await Promise.all([proxy.server, upstream.server].map(server => new Promise(resolve => server.close(resolve)))); } };
 }
+export async function smokeBetaProxyDiagnostic(service) {
+  const request = (path, options = {}) => fetch(new URL(path, service.localUrl), { ...options, redirect: 'manual', signal: AbortSignal.timeout(3000) });
+  const bill = await request('/beta-proxy/bill/');
+  const form = await request('/beta-proxy/form/');
+  const body = await form.text();
+  const asset = await request('/beta-proxy/style.css');
+  const redirect = await request('/beta-proxy/redirect/');
+  const head = await request('/beta-proxy/form/', { method: 'HEAD' });
+  const post = await request('/beta-proxy/form/', { method: 'POST' });
+  const credentials = await request('/beta-proxy/form/', { headers: { authorization: 'fixture' } });
+  const arbitrary = await request('/beta-proxy/form/?target=https://outside.invalid');
+  const checks = {
+    local_redirect: bill.status === 302 && bill.headers.get('location') === '/beta-proxy/form/',
+    synthetic_page: form.status === 200 && body.includes('Синтетическая диагностика') && !/<(form|input)\b/i.test(body),
+    asset: asset.status === 200 && (asset.headers.get('content-type') ?? '').startsWith('text/css'),
+    external_redirect_only: redirect.status === 302 && redirect.headers.get('location') === external,
+    head: head.status === 200 && await head.text() === '',
+    post_blocked: post.status === 405,
+    credentials_blocked: credentials.status === 400,
+    arbitrary_target_blocked: arbitrary.status === 404,
+  };
+  return checks;
+}
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const service = await startBetaProxyDiagnostic({ staging: process.env.BETA_PROXY_STAGING, httpsOrigin: process.env.BETA_PROXY_HTTPS_ORIGIN, port: Number(process.env.BETA_PROXY_PORT || 0) });
+  if (process.argv.includes('--smoke')) {
+    try { const checks = await smokeBetaProxyDiagnostic(service); console.log(JSON.stringify(checks, null, 2)); if (Object.values(checks).some(ok => !ok)) process.exitCode = 1; } finally { await service.close(); }
+  } else {
   console.log(`Loopback: ${service.localUrl}\nConfigured HTTPS URL (requires separately configured operator-only ingress): ${service.publicUrl}`);
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => void service.close());
+  }
 }
