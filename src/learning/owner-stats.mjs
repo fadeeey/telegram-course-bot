@@ -1,7 +1,7 @@
 import { button, money, screen } from './ui.mjs';
 
 const labels = {
-  standard:'Обычный тариф', promotion:'Промокод', amd:'Тариф АМД', manual_grant:'Ручная выдача',
+  standard:'Обычный тариф', promotion:'Промокод', amd:'Тариф AMD Sports', manual_grant:'Ручная выдача',
   registration:'Регистрация', program_opened:'Открыли программу', free_video_opened:'Открыли бесплатное видео',
   free_video_confirmed:'Подтвердили просмотр бесплатного видео', offer_opened:'Открыли предложение', checkout:'Оформили заказ', payment:'Оплатили заказ',
   block_complete:'Завершение блока (прежнее событие)', block_completed:'Завершение блока', homework_status:'Изменение статуса задания', habit_check:'Отметка привычки',
@@ -9,7 +9,7 @@ const labels = {
 };
 const safe = value => String(value ?? 'Не указан').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 100);
 const label = value => labels[value] ?? 'Другое';
-const sources = {amd:'АМД',direct:'Прямой вход',telegram:'Telegram',site:'Сайт'};
+const sources = {amd:'AMD Sports',direct:'Прямой вход',telegram:'Telegram',site:'Сайт'};
 const sourceLabel = value => value == null ? 'Не указан' : sources[value] ?? safe(value);
 const campaignLabel = value => value == null ? 'Без кампании' : value === 'owner' ? 'Промокоды владельца' : safe(value);
 const back = button('← В панель', 'owner:home');

@@ -13,7 +13,7 @@ test('discount checkout displays exact sum and free activation never requests pa
   const app=setup(t),s=app.store;
   s.createPromo({code:'NINETY',campaign:'x',percent:99});
   app.handle(1,'start');app.handle(1,'promo');
-  let page=app.handle(1,'input','NINETY');assert.match(page.text,/39,99/);assert.doesNotMatch(page.text,/АМД/);
+  let page=app.handle(1,'input','NINETY');assert.match(page.text,/39,99/);assert.doesNotMatch(page.text,/AMD Sports/);
   page=app.handle(1,action(page,'buy-role:').replace(':parent',':athlete'));
   assert.ok(action(page,'provider-athlete:'));
   s.createPromo({code:'FREE',campaign:'x',percent:100});

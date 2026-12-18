@@ -86,7 +86,7 @@ export function createLearningDialog(store, {
     const role = order.buyer_role;
     const selecting = !role || chooseRole;
     return screen((simulatedPayment ? "Тестовая оплата: деньги не списываются.\n\n" : chargeWarning) + "«" + courseTitle + "» — " + money(order.amount) + "\n" +
-      (order.promo_id ? (order.category === "amd" ? "Применён промокод АМД.\n" : "Применён промокод на скидку.\n") : "") +
+      (order.promo_id ? (order.category === "amd" ? "Применён промокод AMD Sports.\n" : "Применён промокод на скидку.\n") : "") +
       inclusions + "\n" +
       (selecting ? "\nДля кого вы покупаете курс?" : "\nРоль вашего аккаунта: " + roleNames[role] + "."),
     selecting && [button("Я родитель, покупаю ребёнку", "buy-role:" + order.id + ":parent")],
@@ -102,7 +102,7 @@ export function createLearningDialog(store, {
     const active = store.pendingOrder(id);
     if (active) return checkoutScreen(active);
     const offer = store.offer(id);
-    return screen((simulatedPayment ? "Тестовая оплата: деньги не списываются.\n\n" : chargeWarning) + "«" + courseTitle + "»\n\nБез промокода — " + money(offer.amount) + "\nС промокодом АМД — " + money(store.config.amdPrice) +
+    return screen((simulatedPayment ? "Тестовая оплата: деньги не списываются.\n\n" : chargeWarning) + "«" + courseTitle + "»\n\nБез промокода — " + money(offer.amount) + "\nС промокодом AMD Sports — " + money(store.config.amdPrice) +
       "\n\n" + inclusions + "\n\nКурс можно купить себе или ребёнку.",
       [button(simulatedPayment ? "Тестовая оплата" : "Оплатить", "payment-options", "primary")], [button("Пока не покупаю", "decline"), program],
       marketingEnabled && account.audience !== "athlete" && [button("Напомнить о курсе", "marketing:ask")], [button("Назад", "start")], [help]);

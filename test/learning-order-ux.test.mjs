@@ -35,7 +35,7 @@ test('self purchase opens first curriculum card without sending a clip', t=>{
   const app=createLearningApplication(':memory:',{secret:'test',media:releaseMedia(undefined,true)});t.after(()=>app.close());
   const id=20, buttons=screen=>screen.reply_markup.inline_keyboard.flat();
   app.handle(id,'start');const offer=app.handle(id,'buy');
-  assert.match(offer.text,/Без промокода — 3\s999 ₽[\s\S]*С промокодом АМД — 2\s999 ₽/);
+  assert.match(offer.text,/Без промокода — 3\s999 ₽[\s\S]*С промокодом AMD Sports — 2\s999 ₽/);
   assert.doesNotMatch(offer.text,/конспект/i);
   assert.equal(buttons(offer).find(b=>b.callback_data==='payment-options').text,'💳 Оплатить');
   assert.deepEqual(buttons(app.handle(id,'payment-options')).slice(0,2).map(b=>b.callback_data),['promo','checkout']);
