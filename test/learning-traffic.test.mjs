@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createLearningApplication } from '../src/learning/app.mjs';
+import { learningLessons } from '../src/learning/config.mjs';
 import { telegramDialog } from '../src/telegram.mjs';
 
 const ctx = id => ({ chatType: 'private', chat: { id, type: 'private' } });
@@ -8,7 +9,7 @@ const buttons = screen => screen.reply_markup.inline_keyboard.flat();
 const callback = (view, prefix) => buttons(view).find(b => b.callback_data?.startsWith('owner:traffic:' + prefix)).callback_data;
 function setup(t) {
   let now = Date.parse('2026-12-19T20:59:00Z');
-  const app = createLearningApplication(':memory:', { secret: 'fixture', username: 'CourseBot', ownerIds: new Set([99]), now: () => now });
+  const app = createLearningApplication(':memory:', { secret: 'fixture', username: 'CourseBot', ownerIds: new Set([99]), media: new Map([[learningLessons[0].clip, {}]]), now: () => now });
   t.after(() => app.close());
   const owner = (action, input) => app.handle(99, action, input, ctx(99));
   const create = name => {
