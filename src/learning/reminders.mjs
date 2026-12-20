@@ -1,3 +1,4 @@
+import { blockAnnouncement } from "./notice-copy.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { createParentNotifications } from "./parent-notifications.mjs";
 import { addDays, day, instant, local, minute, parseTime, showTime } from "./time.mjs";
@@ -195,7 +196,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       if (outbox.suppressed(target)) return;
       const view = blocks.overview(target);
       if (!view || view.enrollment_id !== enrollment.id || view.current !== data.block_id || view.status !== "active") return;
-      return { recipient: target, text: catalogFor(enrollment.id)[data.block_id].title + " открыт.", reply_markup: link("Открыть блок", "block_" + (/^[A-Za-z0-9_-]{1,55}$/.test(data.block_id) && !/^h_[a-f0-9]{32}$/.test(data.block_id) ? data.block_id : "h_" + createHash("sha256").update(data.block_id).digest("hex").slice(0, 32))) };
+      return { recipient: target, text: blockAnnouncement(catalogFor(enrollment.id)[data.block_id]), reply_markup: link("▶️ Открыть блок", "block_" + (/^[A-Za-z0-9_-]{1,55}$/.test(data.block_id) && !/^h_[a-f0-9]{32}$/.test(data.block_id) ? data.block_id : "h_" + createHash("sha256").update(data.block_id).digest("hex").slice(0, 32))) };
     }
     if (kind === "training-setup") {
       if (outbox.suppressed(recipient)) return;

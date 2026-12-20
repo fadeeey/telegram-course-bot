@@ -1,3 +1,4 @@
+import { checkingText } from "./learning/notice-copy.mjs";
 import { privateUpdateFor, guestFlow, guestOutbound } from "./runtime/guest.mjs";
 import { mkdirSync, openAsBlob, readFileSync, renameSync, writeFileSync, lstatSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -160,6 +161,7 @@ export function openNavigation(file, botId) {
 
 export function telegramDialog(call, username, demo, navigation = new Map(), { courseFlow, paidDemo, media = new Map(), release = false, localApi = false, learning = false, retireTemporary, isInvoiceNotice, isPaymentCheck, checkPayment, traceOwnerEvent } = {}) {
   const cachedVideos = new Map();
+  const checking = new Set();
 
   async function retire(chat, messageId, wasPaid = false) {
     if (!messageId) return;
@@ -351,7 +353,20 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
           if (learning && isPaymentCheck?.(chat, query.data)) {
             await call("answerCallbackQuery", { ...answer, text: "Проверяем оплату…" }).catch(error => { if (error.status !== 400) throw error; });
             acknowledged = true;
-            checkPayment?.(chat, query.data);
+            const key = chat + ":" + query.message.message_id;
+            if (checking.has(key)) return;
+            checking.add(key);
+            try {
+              const edit = async body => {
+                try { await editScreen(chat, query.message, body); }
+                catch (error) { if (!error.notModified) throw error; }
+                return { message_id: query.message.message_id };
+              };
+              await edit({ text: checkingText, reply_markup: { inline_keyboard: [] } });
+              const result = await checkPayment(chat, query.data, edit, call);
+              if (result) await edit(result);
+            } finally { checking.delete(key); }
+            return;
           }
           const content = !release && query.data === "demo" ? demoScreen : await getScreen(chat, query.data, undefined,
             { user: query.from, updateId: update.update_id, chatType: "private", chat: { id: chat, type: "private" } });
@@ -434,7 +449,7 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
         if (document) return sendCommand(message.chat.id, `legal-beta:${document[1]}:document:${document[2]}`, undefined, context);
         const invitation = action === "start" && /^child_([A-Za-z0-9_-]{32})$/.exec(input);
         if (invitation) return sendCommand(message.chat.id, "child-start", invitation[1], context);
-        const link = action === "start" && /^go_(course|help|habits|settings|tickets|training)$/.exec(input);
+        const link = action === "start" && /^go_(course|course-tips|help|habits|settings|tickets|training)$/.exec(input);
         if (link) return sendCommand(message.chat.id, link[1], undefined, context);
         const block = action === "start" && /^go_block_([A-Za-z0-9_-]{1,55})$/.exec(input);
         if (block) return sendCommand(message.chat.id, "deep-block:" + block[1], undefined, context);

@@ -79,7 +79,7 @@ export function createProfiles(store, access) {
     const schedule = slots(enrollment);
     const page = Math.min(Math.max(0, requestedPage), Math.max(0, Math.ceil(schedule.length / 10) - 1));
     const origin = back === "profile" ? "p" : "s";
-    return screen("Расписание тренировок\nЧасовой пояс: " + zoneLabel(profile(enrollment).zone, store.now()) + (schedule.length ? "" : "\nДобавьте день и время, например Пн 17:30–19:00. Можно вернуться позже."),
+    return screen("📅 Расписание тренировок\n\nДобавь дни и время своих тренировок, чтобы получать напоминания в подходящий момент.\n\nПеред тренировкой бот напомнит об упражнении из текущего блока, а после неё может спросить, как всё получилось.\n\nРасписание можно изменить в любой момент. Напоминания можно отключить в настройках.\n\nЧасовой пояс: " + zoneLabel(profile(enrollment).zone, store.now()),
       [button("Часовой пояс", "profile:zone:training")],
       [button("Добавить тренировку", "train:add:" + page + ":" + origin, "primary")],
       ...schedule.slice(page * 10, page * 10 + 10).map((slot) => [button(describe(slot), "train:item:" + slot.id + ":" + page + ":" + origin)]),

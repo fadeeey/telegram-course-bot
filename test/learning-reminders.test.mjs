@@ -53,6 +53,7 @@ test("открытие блока переадресуется спортсме�
   await send();
   assert.deepEqual(sent.map(({ chat_id }) => chat_id), [2]);
   assert.match(sent[0].text, /Блок 2/);
+  assert.equal(sent[0].reply_markup.inline_keyboard[0][0].text,'▶️ Открыть блок');
 });
 
 test('existing habit choices remain active and stale jobs cannot send', t => {
@@ -84,7 +85,7 @@ test('возврат и повторная покупка не отправля�
   assert.equal(store.one('SELECT status FROM outbox WHERE key=?',oldKey).status, 'cancelled');
   assert.equal(store.one('SELECT status FROM outbox WHERE key=?',newKey).status, 'sent');
   assert.deepEqual(sent.map(message => message.chat_id), [1]);
-  assert.match(sent[0].text, /Блок 2 открыт/);
+  assert.match(sent[0].text, /Блок 2\. Волнение перед стартом\n\nНовый блок доступен к просмотру!/);
 });
 
 test('homework reminder waits 72 hours then sends once across profile changes and replanning', async t => {
@@ -372,4 +373,18 @@ test('learning planning does not enable marketing when its separate switch is of
   store.run("UPDATE accounts SET audience='adult',marketing=1 WHERE id=3");
   const reminders=createReminders(store,{family,profiles,blocks,outbox,enabled:true,marketingEnabled:false});
   reminders.plan(); assert.equal(store.one("SELECT count(*) n FROM outbox WHERE kind='marketing'").n,0);
+});
+
+test("announcements follow the existing release event through the final block",async t=>{
+  const {blocks,sent,send,advance}=setup(t);
+  for(let n=1;n<6;n++){
+    const id='lesson-'+n;
+    if(n>1){blocks.open(1,id);blocks.watch(1,id);}
+    blocks.homework(1,id,"done");blocks.finish(1,id);
+    advance(7*day);await send();await send();
+    assert.equal(sent.length,n);
+    assert.ok(sent.at(-1).text.startsWith("🎬 Блок "+(n+1)+". "));
+    assert.ok(sent.at(-1).text.includes(n===5?"Финальный блок доступен к просмотру!":"Новый блок доступен к просмотру!"));
+    assert.ok(sent.at(-1).reply_markup.inline_keyboard[0][0].url.endsWith("go_block_lesson-"+(n+1)));
+  }
 });

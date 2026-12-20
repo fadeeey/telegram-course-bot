@@ -42,7 +42,8 @@ test('welcome and free lesson use emoji without changing menu actions',()=>{
     const welcome=app.handle(7,'start');assert.match(welcome.text,/📚 Я создала курс/);assert.match(welcome.text,/👋 Как тебя зовут/);
     const home=app.handle(7,'input','/skip');assert.match(home.text,/⛷️ «Психология в горных лыжах»/);
     assert.ok(home.reply_markup.inline_keyboard.flat().some(b=>b.text==='🎬 Смотреть бесплатный урок'&&b.callback_data==='demo'));
-    const video=app.handle(7,'demo');assert.match(video.text,/^🎬 Бесплатный урок · Блок 1/);
+    const video=app.handle(7,'demo');assert.match(video.text,/^🎬 Блок 1\. Интерес и цели\n\nУрок доступен к просмотру!/);
+    assert.match(app.handle(7,"demo").text,/^🎬 Бесплатный урок · Блок 1/);
     assert.deepEqual(video.reply_markup.inline_keyboard.flat().map(b=>b.callback_data),['demo_done','start']);
   }finally{app.close();}
 });

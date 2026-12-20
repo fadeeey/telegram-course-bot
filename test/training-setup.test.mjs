@@ -33,7 +33,9 @@ test('optional setup preserves settings until confirmation and works for existin
     const order = purchased(app, 1);
     const member = app.family.access(1), before = app.profiles.profile(member.id);
     const notice = app.prepareNotice({kind:'payment', recipient:1, data:{order_id:order.id}});
-    assert.ok(buttons(notice).some(b=>b.url?.endsWith('?start=go_training')));
+    assert.match(notice.text,/^✅ Оплата прошла успешно![\s\S]*добавь своё расписание/);
+    assert.deepEqual(buttons(notice).map(b=>b.url.split('go_')[1]),['course','training','course-tips']);
+    assert.match(app.handle(1,'training').text,/^📅 Расписание тренировок[\s\S]*Напоминания можно отключить в настройках/);
     assert.ok(!buttons(app.handle(1,'course')).some(b=>b.callback_data==='training'));
     assert.ok(buttons(app.handle(1,'settings')).some(b=>b.callback_data==='training'));
     app.handle(1,'training'); app.handle(1,'profile:zone:training');

@@ -10,7 +10,7 @@ test('session uses real course handlers, exact 168 hour opening and uncertain de
   assert.match(act('receipts').text,/оплата была подтверждена/i);
   const payment = await s.deliver();
   assert.equal(payment.jobs.find(j => j.kind === 'payment').status, 'sent');
-  assert.match(payment.sent[0].text, /^Доступ к курсу открыт/);
+  assert.match(payment.sent[0].text, /^✅ Оплата прошла успешно!/);
   const gate=s.dispatch({accountId:1,action:'video:lesson-1'});
   assert.match(gate.result.text,/Как проходить курс/);
   assert.deepEqual(gate.trace.transitions,[]);

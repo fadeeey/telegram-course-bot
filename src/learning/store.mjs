@@ -12,6 +12,7 @@ export function openLearningStore(path, { now = Date.now, secret, config = {} } 
     CREATE TABLE IF NOT EXISTS learning_schema(version INTEGER PRIMARY KEY);
     INSERT OR IGNORE INTO learning_schema VALUES(1);
     CREATE TABLE IF NOT EXISTS accounts(id INTEGER PRIMARY KEY,name TEXT,username TEXT,first_seen INTEGER NOT NULL,last_seen INTEGER NOT NULL,source TEXT,audience TEXT,marketing INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS learning_sources(id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL, archived_at INTEGER) STRICT;
     CREATE TABLE IF NOT EXISTS promo_codes(id TEXT PRIMARY KEY,hash TEXT UNIQUE NOT NULL,campaign TEXT NOT NULL,kind TEXT NOT NULL,use_limit INTEGER NOT NULL,expires_at INTEGER,buyer_id INTEGER,revoked INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS promo_attempts(buyer_id INTEGER PRIMARY KEY,count INTEGER NOT NULL,window_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY,buyer_id INTEGER NOT NULL REFERENCES accounts(id),status TEXT NOT NULL,amount INTEGER NOT NULL,promo_id TEXT REFERENCES promo_codes(id),campaign TEXT,category TEXT NOT NULL,tariff_version INTEGER NOT NULL,snapshot TEXT NOT NULL,created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,paid_at INTEGER);
@@ -99,7 +100,9 @@ export function openLearningStore(path, { now = Date.now, secret, config = {} } 
     const id = Number(user.id); if (!Number.isSafeInteger(id) || id <= 0) fail('invalid_account');
     const previous = account(id);
     if (previous?.deleted_at != null) return previous;
-    const safeSource = config.sources.includes(source) ? source : 'direct';
+    const known = config.sources.includes(source) || (typeof source === 'string' &&
+      one('SELECT 1 FROM learning_sources WHERE id=?', source));
+    const safeSource = previous?.source ?? (known ? source : 'direct');
     run('INSERT INTO accounts(id,name,username,first_seen,last_seen,source) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,username=excluded.username,last_seen=excluded.last_seen', id, user.name ?? user.first_name ?? previous?.name ?? null, user.username === undefined && !user.name ? previous?.username ?? null : user.username ?? null, now(), now(), safeSource);
     event(previous ? 'interaction' : 'registration', id, { source: safeSource });
     return account(id);
