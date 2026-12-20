@@ -40,7 +40,7 @@ export function createLearningApplication(path, {
       return { enrollmentId: member.id, view: blocks.handle({ id, action: `homework:${blockId}` }) };
     } });
     const audience = createAudience(store, { family, authorize: support.authorized, enabled });
-    const owner = createOwner(store, { ownerIds, grants, audience });
+    const owner = createOwner(store, { ownerIds, grants, audience, username });
     const onPurchase = (id, member, firstPurchase) => {
       if (firstPurchase) family.initializeChoice(member);
       audience.cancelCampaign(id);

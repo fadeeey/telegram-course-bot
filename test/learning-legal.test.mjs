@@ -304,3 +304,17 @@ test('two staging testers give separate assent and get separate fixed-amount inv
   assert.deepEqual(recipients.sort(), [42, 54]);
   assert.equal(app.store.one("SELECT attempts FROM outbox WHERE key='unrelated'").attempts, 0);
 });
+
+test('traffic attribution waits for consent and remains fixed after registration', t => {
+  const { app, put, handle } = setup(t, 'staging');
+  put(draft);
+  const key = 'b'.repeat(32);
+  app.store.run('INSERT INTO learning_sources VALUES(?,?,?,NULL)', key, 'Тест', day);
+  const consent = app.handle(42, 'start', 'src_' + key, privateChat(42));
+  assert.equal(consent.text, consentText);
+  assert.equal(app.store.account(42), undefined);
+  handle(confirm(consent));
+  assert.equal(app.store.account(42).source, key);
+  handle('start');
+  assert.equal(app.store.account(42).source, key);
+});

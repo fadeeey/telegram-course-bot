@@ -29,9 +29,9 @@ export function createAudience(store, { family, authorize, enabled = false }) {
     const funnel = store.all("SELECT type,count(DISTINCT account_id) n FROM events WHERE type IN ('registration','program_opened','free_video_opened','free_video_confirmed','offer_opened','checkout','payment') GROUP BY type");
     const engagement = store.all(`SELECT json_extract(data,'$.block_id') block,type,count(*) n
       FROM events WHERE type IN ('block_complete','block_completed','homework_status','habit_check') GROUP BY block,type`);
-    const bySource = store.all(`SELECT a.source,count(DISTINCT a.id) reached,
+    const bySource = store.all(`SELECT a.source,s.name source_name,count(DISTINCT a.id) reached,
       sum(CASE WHEN o.status='paid' THEN 1 ELSE 0 END) paid
-      FROM accounts a LEFT JOIN orders o ON o.buyer_id=a.id AND o.status='paid' GROUP BY a.source ORDER BY reached DESC`);
+      FROM accounts a LEFT JOIN learning_sources s ON s.id=a.source LEFT JOIN orders o ON o.buyer_id=a.id AND o.status='paid' GROUP BY a.source ORDER BY reached DESC`);
     const skipped = store.all("SELECT reason,count(*) n FROM decline_reasons GROUP BY reason ORDER BY n DESC");
     return { byCampaign, funnel, engagement, bySource, skipped };
   }
@@ -41,7 +41,7 @@ export function createAudience(store, { family, authorize, enabled = false }) {
     const sections = [
       ["Группы промокодов", byCampaign.slice(0, 18).map((row) => (row.campaign ?? "Без кода") +
         " · оплачено " + row.paid + " из " + row.invoices + " · " + money(row.revenue))],
-      ["Источники входа", bySource.map((row) => (row.source ?? "Не указан") + " · входов " + row.reached + " · покупок " + row.paid)],
+      ["Источники входа", bySource.map((row) => (row.source_name ?? row.source ?? "Не указан") + " · входов " + row.reached + " · покупок " + row.paid)],
       ["Воронка", funnel.map((row) => row.type + " · " + row.n)],
       ["Блоки и практики", engagement.map((row) => (row.block ?? "Общее") + " · " + row.type + " · " + row.n)],
       ["Причины отказа", skipped.map((row) => reasons[row.reason] + " · " + row.n)],

@@ -2,13 +2,14 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { button, migrate, requireThat, screen, money } from './ui.mjs';
 import { previewNotifications } from './reminders.mjs';
 import { ownerStats } from './owner-stats.mjs';
+import { traffic } from './traffic.mjs';
 
-export function createOwner(store, { ownerIds = new Set(), grants, audience } = {}) {
+export function createOwner(store, { ownerIds = new Set(), grants, audience, username } = {}) {
   migrate(store, 'owner-audit-1', `CREATE TABLE learning_owner_audit(id TEXT PRIMARY KEY, actor_id INTEGER NOT NULL, operation TEXT NOT NULL, target TEXT NOT NULL, created_at INTEGER NOT NULL) STRICT;`);
   const back = button('⬅️ Панель','owner:home');
   const validId = text => /^\d{1,15}$/.test(text ?? '') && Number.isSafeInteger(Number(text)) && Number(text)>0;
   const audit = (id,operation,target) => store.run('INSERT INTO learning_owner_audit VALUES(?,?,?,?,?)',randomUUID(),id,operation,String(target),store.now());
-  const home = () => screen('🔒 Панель владельца',[button('➕ Выдать доступ','owner:grant'),button('➖ Отозвать доступ','owner:revoke')],[button('🎟 Промокоды','owner:promos'),button('📊 Статистика','owner:stats')],[button('🔔 Примеры уведомлений','owner:previews')]);
+  const home = () => screen('🔒 Панель владельца',[button('➕ Выдать доступ','owner:grant'),button('➖ Отозвать доступ','owner:revoke')],[button('🎟 Промокоды','owner:promos'),button('📊 Статистика','owner:stats')],[button('🔗 Источники трафика','owner:traffic')],[button('🔔 Примеры уведомлений','owner:previews')]);
   const previewSamples = () => {
     const buttons = {
       'grant-open':['Открыть курс'], payment:['Открыть курс','📅 Настроить тренировки'],
@@ -34,6 +35,9 @@ export function createOwner(store, { ownerIds = new Set(), grants, audience } = 
     if(!relevant)return;
     requireThat(context.chatType==='private' && (!context.chat || (context.chat.type==='private' && context.chat.id===id)) && ownerIds.has(id),'Раздел доступен только владельцу в личном чате.');
     if(action==='admin'||action==='owner:home'){clear();return home();}
+    if(action==='owner:traffic'||action.startsWith('owner:traffic:')||(action==='input'&&form?.kind==='owner-source')){
+      return traffic(store,{id,action,input,form,begin,clear,audit,username});
+    }
     if(action==='owner:noop')return screen('Это пример кнопки. Действия не выполняются.',[button('🔔 К примерам','owner:previews')],[back]);
     if(action==='owner:previews')return screen('🔔 Примеры уведомлений\nТексты показаны только вам. Кнопки в примерах не выполняют действий.',...previewSamples().map(({kind})=>[button(kind,'owner:preview:'+kind)]),[back]);
     if(action.startsWith('owner:preview:')){const sample=previewSamples().find(x=>x.kind===action.slice(14));requireThat(sample,'Пример не найден.');return screen('🔎 Пример: '+sample.kind+'\n\n'+sample.text,sample.buttons.map(label=>button(label+' (пример)','owner:noop')),[button('⬅️ К примерам','owner:previews')],[back]);}

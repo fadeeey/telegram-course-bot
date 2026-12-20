@@ -39,7 +39,7 @@ export function ownerStats(store, audience, action) {
   const data={
     campaign:report.byCampaign.map(x=>`${label(x.category)} · ${campaignLabel(x.campaign)}\nЗаказов: ${x.invoices} · оплачено: ${x.paid??0} · ${money(x.revenue??0)}`),
     funnel:report.funnel.slice().sort((a,b)=>['registration','program_opened','free_video_opened','free_video_confirmed','offer_opened','checkout','payment'].indexOf(a.type)-['registration','program_opened','free_video_opened','free_video_confirmed','offer_opened','checkout','payment'].indexOf(b.type)).map(x=>`${label(x.type)}: ${x.n}`),
-    source:report.bySource.map(x=>`${sourceLabel(x.source)}\nАккаунтов: ${x.reached} · оплаченных заказов: ${x.paid??0}`),
+    source:report.bySource.map(x=>`${x.source_name ?? sourceLabel(x.source)}\nАккаунтов: ${x.reached} · оплаченных заказов: ${x.paid??0}`),
     activity:report.engagement.map(x=>`${safe(titles.get(x.block) ?? x.block ?? 'Общее')} · ${label(x.type)}: ${x.n}`),
     reasons:report.skipped.map(x=>`${x.reason==='payment'?'Проблемы с оплатой':label(x.reason)}: ${x.n}`),
   }[section];
