@@ -1,3 +1,4 @@
+import { invoiceText, paidText } from "./notice-copy.mjs";
 import { randomBytes, randomUUID } from 'node:crypto';
 import { button, migrate, requireThat, screen, money } from './ui.mjs';
 import { previewNotifications } from './reminders.mjs';
@@ -12,15 +13,15 @@ export function createOwner(store, { ownerIds = new Set(), grants, audience, use
   const home = () => screen('🔒 Панель владельца',[button('➕ Выдать доступ','owner:grant'),button('➖ Отозвать доступ','owner:revoke')],[button('🎟 Промокоды','owner:promos'),button('📊 Статистика','owner:stats')],[button('🔗 Источники трафика','owner:traffic')],[button('🔔 Примеры уведомлений','owner:previews')]);
   const previewSamples = () => {
     const buttons = {
-      'grant-open':['Открыть курс'], payment:['Открыть курс','📅 Настроить тренировки'],
-      'payment-invoice':['Перейти к оплате','Статус счёта'], 'payment-receipt':['Открыть чек'],
+      'grant-open':['Открыть курс'], payment:['Открыть курс','📅 Настроить тренировки','✨ Как получить максимум'],
+      'payment-invoice':['Перейти к оплате','Проверить оплату','Назад'], 'payment-receipt':['Открыть чек'],
       reply:['Открыть обращение'], 'training-setup':['Настроить тренировки'], marketing:['Открыть настройки'],
       training:['На главную'], 'training-after':['На главную'], homework:['На главную'], checkin:['На главную'],
       habit:['Открыть привычки'], 'block-open':['Открыть блок'], 'parent-progress':['Открыть прогресс'], 'parent-report':['Открыть прогресс'],
     };
     return [
-      {kind:'grant-open',text:'🎉 Доступ к курсу открыт.'}, {kind:'payment',text:'Доступ к курсу открыт'},
-      {kind:'payment-invoice',text:'Счёт готов. После оплаты бот откроет курс.'}, {kind:'payment-receipt',text:'Чек об оплате готов.'},
+      {kind:'grant-open',text:'🎉 Доступ к курсу открыт.'}, {kind:'payment',text:paidText(true)},
+      {kind:'payment-invoice',text:invoiceText(store.config.standardPrice)}, {kind:'payment-receipt',text:'Чек об оплате готов.'},
       {kind:'reply',text:'Поддержка ответила'}, {kind:'training-setup',text:'Если хотите, добавьте расписание тренировок в настройках курса.'},
       {kind:'marketing',text:'Если хотите вернуться к курсу, бесплатный урок и программа ждут в боте. Вопросы можно задать в разделе помощи.'},
       {kind:'training-after',text:'Как прошла тренировка? Если успел попробовать практику, можешь отметить это в задании.'},

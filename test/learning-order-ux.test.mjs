@@ -27,7 +27,7 @@ test('rules and free video have safe navigation', t=>{
   assert.match(rules.text,/Следующий урок откроется через 7 дней после просмотра видео/);
   assert.ok(buttons(rules).some(b=>b.text==='🔙 Назад'));
   const demo=app.handle(12,'demo');
-  assert.match(demo.text,/Блок 1 · Интерес и цели/);
+  assert.match(demo.text,/Блок 1\. Интерес и цели/);
   assert.ok(!buttons(demo).some(b=>b.callback_data==='buy'));
 });
 
@@ -35,7 +35,7 @@ test('self purchase opens first curriculum card without sending a clip', t=>{
   const app=createLearningApplication(':memory:',{secret:'test',media:releaseMedia(undefined,true)});t.after(()=>app.close());
   const id=20, buttons=screen=>screen.reply_markup.inline_keyboard.flat();
   app.handle(id,'start');const offer=app.handle(id,'buy');
-  assert.match(offer.text,/Без промокода — 3\s999 ₽[\s\S]*С промокодом AMD Sports — 2\s999 ₽/);
+  assert.match(offer.text,/Стоимость курса — 3\s999 ₽[\s\S]*С промокодом AMD Sports — 2\s999 ₽/);
   assert.doesNotMatch(offer.text,/конспект/i);
   assert.equal(buttons(offer).find(b=>b.callback_data==='payment-options').text,'💳 Оплатить');
   assert.deepEqual(buttons(app.handle(id,'payment-options')).slice(0,2).map(b=>b.callback_data),['promo','checkout']);

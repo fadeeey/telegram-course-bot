@@ -60,7 +60,7 @@ for (const [name, beforeBuy, expected] of routes) {
     assert.equal(box.style, "primary");
     assert.equal(person.buttons().find((item) => item.callback_data === "demo")?.style, undefined);
     person.press("buy");
-    assert.match(person.page.text, /^«Психология в горных лыжах»\n\nБез промокода — 3\s999 ₽\nС промокодом AMD Sports — 2\s999 ₽[\s\S]*Бессрочный доступ/);
+    assert.match(person.page.text, /^«Психология в горных лыжах»\n\nСтоимость курса — 3\s999 ₽\nС промокодом AMD Sports — 2\s999 ₽[\s\S]*Бессрочный доступ/);
     assert.equal(app.store.pendingOrder(person.id), undefined);
     assert.ok(!person.buttons().some((item) => item.callback_data === "promo" || item.callback_data === "checkout"));
     assert.equal(person.buttons().find((item) => item.callback_data === "payment-options").text, "💳 Оплатить");

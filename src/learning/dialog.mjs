@@ -1,3 +1,4 @@
+import { blockAnnouncement } from "./notice-copy.mjs";
 import { learningLessons } from "./config.mjs";
 const courseTitle = "Психология в горных лыжах";
 const welcome = `Привет! Я Нина Соснина ⛷️ Много лет я занималась горными лыжами и выступала на соревнованиях. Мне знакома мысль «А если я ошибусь?», которая приходит в голову в стартовом домике.
@@ -81,6 +82,7 @@ export function createLearningDialog(store, {
   `);
 
   const chargeWarning = "";
+  const paymentHelp = externalPayments ? "\n\nОплатить курс можно банковской картой или через СБП.\n\n⚠️ Перед оплатой отключите VPN. При включённом VPN страница оплаты может работать некорректно." : "";
   const inclusions = "Шесть видеоуроков с практикой. Бессрочный доступ для одного спортсмена. Можно подключить один Telegram-аккаунт ребёнка.";
   function checkoutScreen(order, chooseRole = false) {
     const role = order.buyer_role;
@@ -88,7 +90,7 @@ export function createLearningDialog(store, {
     return screen((simulatedPayment ? "Тестовая оплата: деньги не списываются.\n\n" : chargeWarning) + "«" + courseTitle + "» — " + money(order.amount) + "\n" +
       (order.promo_id ? (order.category === "amd" ? "Применён промокод AMD Sports.\n" : "Применён промокод на скидку.\n") : "") +
       inclusions + "\n" +
-      (selecting ? "\nДля кого вы покупаете курс?" : "\nРоль вашего аккаунта: " + roleNames[role] + "."),
+      (selecting ? "\nДля кого вы покупаете курс?" : "\nРоль вашего аккаунта: " + roleNames[role] + ".") + (!selecting && order.amount > 0 ? paymentHelp : ""),
     selecting && [button("Я родитель, покупаю ребёнку", "buy-role:" + order.id + ":parent")],
     selecting && [button("Я спортсмен, покупаю себе", "buy-role:" + order.id + ":athlete")],
     !selecting && [button(order.amount === 0 ? "🎁 Активировать бесплатно" : externalPayments ? "Открыть счёт" : simulatedPayment ? "Подтвердить тестовую оплату" : "Подтвердить оплату", (order.amount === 0 ? "activate-" : externalPayments ? "provider-" : "pay-") + role + ":" + order.id, "success")],
@@ -102,8 +104,8 @@ export function createLearningDialog(store, {
     const active = store.pendingOrder(id);
     if (active) return checkoutScreen(active);
     const offer = store.offer(id);
-    return screen((simulatedPayment ? "Тестовая оплата: деньги не списываются.\n\n" : chargeWarning) + "«" + courseTitle + "»\n\nБез промокода — " + money(offer.amount) + "\nС промокодом AMD Sports — " + money(store.config.amdPrice) +
-      "\n\n" + inclusions + "\n\nКурс можно купить себе или ребёнку.",
+    return screen((simulatedPayment ? "Тестовая оплата: деньги не списываются.\n\n" : chargeWarning) + "«" + courseTitle + "»\n\nСтоимость курса — " + money(offer.amount) + "\nС промокодом AMD Sports — " + money(store.config.amdPrice) +
+      "\n\n" + inclusions + "\n\nКурс можно купить себе или ребёнку." + paymentHelp,
       [button(simulatedPayment ? "Тестовая оплата" : "Оплатить", "payment-options", "primary")], [button("Пока не покупаю", "decline"), program],
       marketingEnabled && account.audience !== "athlete" && [button("Напомнить о курсе", "marketing:ask")], [button("Назад", "start")], [help]);
   }
@@ -143,10 +145,11 @@ export function createLearningDialog(store, {
           action === "rules-settings" && [button("Назад", "settings")], action !== "rules-settings" && [button("Назад", origin === "about" ? "about" : "start")]);
       case "demo": {
         const lesson = learningLessons[0];
-        store.event("free_video_opened", id);
+        const firstView = !store.one("SELECT 1 FROM events WHERE type='free_video_opened' AND account_id=? LIMIT 1", id);
         const rows = [[button("Я посмотрел", "demo_done")], [button("Назад", origin === "about" ? "about" : "start")]];
         if (!media.has(lesson.clip)) return screen("Бесплатное видео временно недоступно.", ...rows);
-        return { ...screen("🎬 Бесплатный урок · " + lesson.title + " · " + lesson.topic + "\n\n" + lesson.summary, ...rows), clip: lesson.clip };
+        store.event("free_video_opened", id);
+        return { ...screen(firstView ? blockAnnouncement(lesson) : "🎬 Бесплатный урок · " + lesson.title + " · " + lesson.topic + "\n\n" + lesson.summary, ...rows), clip: lesson.clip };
       }
       case "demo_done":
         store.event("free_video_confirmed", id);

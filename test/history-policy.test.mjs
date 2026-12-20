@@ -58,7 +58,7 @@ test('worker sends durable payment notice only while buyer retains paid access',
       if(revoke) app.store.run("UPDATE orders SET status='refunded' WHERE id=?",order.id);
       const messages=[]; const stop=app.startWorker(async(method,body)=>{if(method==='sendMessage')messages.push(body);return {message_id:8};}); await stop();
       assert.equal(messages.length,revoke?0:1);
-      if(!revoke){assert.match(messages[0].text,/^Доступ к курсу открыт/);assert.match(messages[0].reply_markup.inline_keyboard[0][0].url,/\?start=go_course$/);}
+      if(!revoke){assert.match(messages[0].text,/^✅ Оплата прошла успешно!/);assert.match(messages[0].reply_markup.inline_keyboard[0][0].url,/\?start=go_course$/);}
     } finally {app.close();}
   }
 });

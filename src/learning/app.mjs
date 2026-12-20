@@ -1,4 +1,4 @@
-import { existingInvoiceSbpLink } from "../paykeeper-sbp.mjs";
+import { invoiceText, pendingText, checkErrorText, paidText } from "./notice-copy.mjs";
 import { createHash } from "node:crypto";
 import { openLearningStore } from "./store.mjs";
 import { createLearningDialog } from "./dialog.mjs";
@@ -13,7 +13,7 @@ import { createReminders } from "./reminders.mjs";
 import { createAudience } from "./audience.mjs";
 import { createSupport } from "./support.mjs";
 import { learningPaykeeper } from "./paykeeper.mjs";
-import { screen, button, menu, course } from "./ui.mjs";
+import { screen, button, menu, course, help } from "./ui.mjs";
 import { day } from "./time.mjs";
 
 export function createLearningApplication(path, {
@@ -61,28 +61,26 @@ export function createLearningApplication(path, {
       needsPaymentContact: orderId => payment?.fiscalProfile === "service_full_no_vat" && !store.one("SELECT 1 FROM learning_provider_invoices WHERE order_id=?", orderId), isFamilyGuest: family.hasInviteHistory, marketingEnabled: enabled, remindersEnabled, externalPayments: Boolean(payments), liveTestPayment: ["paykeeper-live-test", "paykeeper-live"].includes(payment?.mode),
       access: family.access,
     });
-    let wakePayment = () => {}, wakeOutbox = () => {};
-    const sbpEnabled = ["paykeeper-live-test", "paykeeper-live"].includes(payment?.mode) && payment.sbpEnabled === true;
-    const activeSbpInvoice = (id, role, orderId) => store.one(`SELECT i.* FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id
+    let wakePayment = () => {};
+    const activeInvoice = (id, role, orderId) => store.one(`SELECT i.* FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id
       WHERE o.id=? AND o.buyer_id=? AND o.buyer_role=? AND o.status='pending' AND o.expires_at>?
       AND i.owner_id=o.buyer_id AND i.buyer_role=o.buyer_role AND i.amount=o.amount AND (?=0 OR i.amount=10000) AND i.currency='RUB'
       AND i.invoice IS NOT NULL AND i.payment_id IS NULL AND i.expires_at>?`, orderId, id, role, store.now(), liveTest ? 1 : 0, store.now());
-    const sbpButton = (role, orderId) => button("Оплатить через СБП", `sbp-${role}:${orderId}`);
+    function invoiceScreen(invoice) {
+      const demo = payment.mode === "demo-preview";
+      const text = demo ? (payment.method === "card" ? "Тестовая карта PayKeeper, 10 ₽ условно. На шлюзе используйте заполненные тестовые данные, пройдите капчу и завершите оплату. После подтверждения бот пришлёт уведомление и откроет курс." : "Тестовый СБП, 10 ₽ условно. На шлюзе пройдите капчу и завершите оплату. После подтверждения бот откроет курс.") : invoiceText(invoice.amount);
+      return screen(text, [{ text: "💳 Перейти к оплате", url: invoice.url }],
+        [button("Проверить оплату", "provider-" + invoice.buyer_role + ":" + invoice.order_id)],
+        [button("Назад", "order-view:" + invoice.order_id)]);
+    }
     const handlePayment = payments ? (...args) => {
       const sbp = /^sbp-(parent|athlete):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(args[1] ?? '');
       if (sbp) {
         const [id, , , context] = args;
-        if (!sbpEnabled || !allowed(id) || context?.chatType !== 'private' || context.chat?.id !== id || context.user?.id !== id || context.user?.is_bot === true) return;
-        const invoice = activeSbpInvoice(id, sbp[1], sbp[2]);
+        if (!allowed(id) || context?.chatType !== 'private' || context.chat?.id !== id || context.user?.id !== id || context.user?.is_bot === true) return;
+        const invoice = activeInvoice(id, sbp[1], sbp[2]);
         if (!invoice) return screen("Счёт недоступен. Откройте заказ снова.", [menu]);
-        return existingInvoiceSbpLink({ terminal: payment.terminal, invoiceId: invoice.invoice, fetcher: payment.sbpFetcher }).then(link => {
-          const current = activeSbpInvoice(id, sbp[1], sbp[2]);
-          if (!current || current.invoice !== invoice.invoice) return screen("Счёт недоступен. Откройте заказ снова.", [menu]);
-          return screen("Откройте ссылку СБП. При включённом VPN страница оплаты картой или переход в банк через СБП могут не открыться.", [{ text: "Открыть СБП", url: link }], [{ text: "💳 Оплатить картой", url: current.url }], [menu]);
-        }).catch(() => {
-          const current = activeSbpInvoice(id, sbp[1], sbp[2]);
-          return current ? screen("СБП сейчас недоступна. Используйте оплату картой.", [{ text: "💳 Оплатить картой", url: current.url }], [menu]) : screen("Счёт недоступен. Откройте заказ снова.", [menu]);
-        });
+        return invoiceScreen(invoice);
       }
       if (["demo-preview", "public-demo", "sandbox"].includes(payment.mode) && args[1] === "start" && args[2] === "payment") args[1] = "course";
       if (args[1] === "course") {
@@ -97,13 +95,9 @@ export function createLearningApplication(path, {
       if (!invoice || !order || (liveTest && order.amount !== 10000) || order.status !== 'pending' || order.expires_at <= store.now() || invoice.owner_id !== order.buyer_id || invoice.order_id !== order.id || invoice.amount !== order.amount || invoice.currency !== 'RUB' || invoice.buyer_role !== order.buyer_role || invoice.buyer_role !== role) {
         return screen("Вариант оплаты изменился. Отмените этот заказ и создайте новый счёт.", [button("Отменить заказ", "void:" + orderId)], [menu]);
       }
-      const ready = invoice.invoice && invoice.expires_at > store.now();
-      if (!ready) wakePayment();
-      const showCheck = invoice && (invoice.issue_error || store.now() - invoice.created_at >= 90_000);
-      return screen(ready ? (payment.mode === "demo-preview" ? (payment.method === "card" ? "Тестовая карта PayKeeper, 10 ₽ условно. На шлюзе используйте заполненные тестовые данные, пройдите капчу и завершите оплату. После подтверждения бот пришлёт уведомление и откроет курс." : "Тестовый СБП, 10 ₽ условно. На шлюзе пройдите капчу и завершите оплату. После подтверждения бот откроет курс.") : (sbpEnabled ? "Счёт готов. При включённом VPN страница оплаты картой или переход в банк через СБП могут не открыться. После подтверждения оплаты бот откроет курс." : "Счёт готов. После подтверждения оплаты бот пришлёт сообщение и откроет курс.")) : (invoice?.issue_error && invoice.issue_attempted ? "Статус счёта уточняется. Если ссылка не появится, обратитесь в поддержку: повторное создание не выполняется." : "Счёт готовится и проверяется. Бот пришлёт ссылку, когда она будет готова."),
-        ready && [{ text: sbpEnabled ? "💳 Оплатить картой" : "💳 Перейти к оплате", url: invoice.url }],
-        ready && sbpEnabled && [sbpButton(role, orderId)],
-        showCheck && [button("Проверить оплату", "provider-" + role + ":" + orderId)],
+      if (invoice.invoice && invoice.expires_at > store.now()) return invoiceScreen(invoice);
+      wakePayment();
+      return screen(invoice.issue_error && invoice.issue_attempted ? "Статус счёта уточняется. Если ссылка не появится, обратитесь в поддержку: повторное создание не выполняется." : "Счёт готовится и проверяется. Бот пришлёт ссылку, когда она будет готова.",
         [button("Назад", "order-view:" + orderId)], [menu]);
     } : (...args) => {
       const result = dialog(...args);
@@ -134,17 +128,39 @@ export function createLearningApplication(path, {
         WHERE o.id=? AND o.buyer_id=? AND o.buyer_role=? AND o.status IN ('pending','paid')
         AND i.owner_id=o.buyer_id AND i.buyer_role=o.buyer_role AND i.amount=o.amount AND i.currency='RUB' AND i.invoice IS NOT NULL`,match[2],id,match[1]));
     }
-    function checkPayment(id, action) {
-      if (!isPaymentCheck(id, action)) return;
-      const [,role,orderId]=/^provider-(parent|athlete):(.+)$/.exec(action);
-      payments.requestCheck(id,orderId,role)?.catch(() => {}).finally(() => wakeOutbox());
+    async function checkPayment(id, action, deliver, call) {
+      if (!isPaymentCheck(id, action)) return screen("Счёт недоступен. Откройте заказ снова.", [menu]);
+      const [,role,orderId] = /^provider-(parent|athlete):(.+)$/.exec(action);
+      let failed;
+      try { failed = (await payments.requestCheck(id, orderId, role)) === false; }
+      catch { failed = true; }
+      const invoice = activeInvoice(id, role, orderId);
+      if (invoice) return failed
+        ? screen(checkErrorText, [button("🔍 Повторить проверку", action)], [help])
+        : screen(pendingText, [button("Проверить оплату", action)], [{ text: "💳 Перейти к оплате", url: invoice.url }], [help]);
+      const job = { kind: "payment", recipient: id, data: { order_id: orderId } };
+      const paid = prepareNotice(job);
+      if (!paid) return screen("Счёт недоступен. Откройте заказ снова.", [menu]);
+      if (!deliver) return paid;
+      // Use the same durable delivery claim as webhook and automatic checks.
+      let delivered = false;
+      await outbox.tick(async (method, body) => {
+        if (method !== "sendMessage") return call?.(method, body);
+        const sent = await deliver(body);
+        delivered = true;
+        return sent;
+      }, prepareNotice, "payment-open:" + orderId);
+      if (!delivered) return screen("Доступ к курсу уже открыт.", paid.reply_markup.inline_keyboard[0]);
     }
 
     function isInvoiceNotice(id, messageId, action) {
       if (!payments || !allowed(id) ||
           !Number.isSafeInteger(messageId) || messageId <= 0 || typeof action !== "string") return false;
+      const back = /^order-view:([0-9a-f-]{36})$/.exec(action);
+      if (back || action === "help") return Boolean(store.one(`SELECT 1 FROM outbox WHERE kind='payment-invoice' AND status='sent'
+        AND recipient=? AND message_id=? AND (? IS NULL OR key=?)`, id, messageId, back?.[1] ?? null, "payment-invoice:" + back?.[1]));
       const match = /^(provider|sbp)-(parent|athlete):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(action);
-      if (!match || (match[1] === "sbp" && !sbpEnabled)) return false;
+      if (!match) return false;
       const [, , role, orderId] = match;
       return Boolean(store.one(`SELECT 1 FROM outbox b
         JOIN orders o ON o.id=json_extract(b.data,'$.order_id')
@@ -165,7 +181,7 @@ export function createLearningApplication(path, {
             if (job.kind === "payment-invoice") {
               const invoice = store.one("SELECT i.* FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id WHERE i.order_id=? AND i.owner_id=? AND i.invoice IS NOT NULL AND i.expires_at>? AND o.expires_at>? AND o.status='pending' AND o.buyer_id=i.owner_id AND o.amount=i.amount AND i.currency='RUB' AND o.buyer_role=i.buyer_role", job.data.order_id, job.recipient, store.now(), store.now());
               if (!invoice) return;
-              return { text: sbpEnabled ? "Счёт готов. При включённом VPN страница оплаты картой или переход в банк через СБП могут не открыться. После оплаты бот откроет курс." : "Счёт готов. После оплаты бот откроет курс.", reply_markup: { inline_keyboard: [[{ text: sbpEnabled ? "💳 Оплатить картой" : "💳 Перейти к оплате", url: invoice.url }], ...(sbpEnabled && (!liveTest || invoice.amount === 10000) ? [[sbpButton(invoice.buyer_role, invoice.order_id)]] : []), [button("Статус счёта", "provider-" + invoice.buyer_role + ":" + invoice.order_id)]] } };
+              return invoiceScreen(invoice);
             }
             if (job.kind === "grant-open") {
               const access = family.access(job.recipient);
@@ -176,10 +192,11 @@ export function createLearningApplication(path, {
               const order = store.one("SELECT * FROM orders WHERE id=? AND buyer_id=? AND status='paid'", job.data.order_id, job.recipient);
               const access = family.access(job.recipient);
               if (!order || !access || access.order_id !== order.id || access.role === "locked") return;
-              return { text: (simulatedPayment ? "Тестовая оплата: списания не было. Доступ к курсу открыт." : "Доступ к курсу открыт") + (remindersEnabled ? "\n\nУчебные уведомления включены по умолчанию. Их можно настроить или выключить в настройках." : "") + (["athlete", "shared"].includes(access.role) ? "\n\nЕсли хотите настроить позже, откройте «Настройки» → «Расписание тренировок»." : ""), reply_markup: username && { inline_keyboard: [
-                [{ text: "📚 Открыть курс", url: "https://t.me/" + username + "?start=go_course" }],
-                ...(["athlete", "shared"].includes(access.role) ? [[{ text: "📅 Настроить тренировки", url: "https://t.me/" + username + "?start=go_training" }]] : []),
-              ] } };
+              const canTrain = ["athlete", "shared"].includes(access.role);
+              const link = (text, action) => username ? { text, url: "https://t.me/" + username + "?start=go_" + action } : button(text, action);
+              return screen(simulatedPayment ? "Тестовая оплата: списания не было. Доступ к курсу открыт." + (canTrain ? "\n\nЕсли хотите настроить позже, откройте «Настройки» → «Расписание тренировок»." : "") : paidText(canTrain),
+                [link("📚 Открыть курс", "course")], canTrain && [link("📅 Настроить тренировки", "training")],
+                [link("✨ Как получить максимум", "course-tips")]);
             }
             if (job.kind === "reply") {
               const reply = support.preparation(job);
@@ -189,7 +206,7 @@ export function createLearningApplication(path, {
             return reminders.preparation(job);
     }
 
-    function startWorker(call, interval = 30_000) {
+    function startWorker(call, interval = 15_000) {
       let running, paymentRunning, stopped = false, paymentWake = false;
       const tick = () => {
         if (stopped || running) return;
@@ -208,10 +225,9 @@ export function createLearningApplication(path, {
           .finally(() => { paymentRunning = undefined; if (!stopped) { tick(); if (paymentWake) paymentTick(); } });
       };
       wakePayment = paymentTick;
-      wakeOutbox = tick;
       const timer = setInterval(() => { tick(); paymentTick(); }, interval).unref();
       tick(); paymentTick();
-      return async () => { stopped = true; wakePayment = () => {}; wakeOutbox = () => {}; clearInterval(timer); await Promise.all([running, paymentRunning]); };
+      return async () => { stopped = true; wakePayment = () => {}; clearInterval(timer); await Promise.all([running, paymentRunning]); };
     }
     return { handle, payments, startWorker, prepareNotice, isInvoiceNotice, isPaymentCheck, checkPayment, store, family, grants, profiles, blocks, outbox, reminders, support, audience, close: store.close };
   } catch (error) {

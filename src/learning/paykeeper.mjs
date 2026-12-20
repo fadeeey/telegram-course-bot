@@ -176,7 +176,7 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
     const invoice = invoiceFor(orderId);
     if (!invoice || !eligible(invoice) || invoice.owner_id !== owner || !invoice.invoice) return;
     const snapshot = single(await client.invoice(invoice.invoice));
-    if (!matches(snapshot, invoice) || snapshot?.id !== invoice.invoice) { store.tx(() => check(invoice, null, 'invoice_mismatch')); return; }
+    if (!matches(snapshot, invoice) || snapshot?.id !== invoice.invoice) { store.tx(() => check(invoice, null, 'invoice_mismatch')); return false; }
     if (snapshot.status === 'expired' && (snapshot.paymentid === null || snapshot.paymentid === '') &&
         (snapshot.paid_datetime == null || snapshot.paid_datetime === '' || snapshot.paid_datetime === 'null') && store.now() >= invoice.expires_at) {
       store.tx(() => {
@@ -207,11 +207,15 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
       WHERE i.order_id=? AND i.owner_id=? AND i.buyer_role=? AND i.invoice IS NOT NULL AND i.payment_id IS NULL
         AND i.expires_at>? AND o.status='pending' AND o.expires_at>? AND o.buyer_id=i.owner_id
         AND o.buyer_role=i.buyer_role AND o.amount=i.amount AND i.currency='RUB'`, orderId, owner, role, now, now);
-    if (!invoice || !eligible(invoice) || inFlight.has(orderId) || (requested.has(orderId) && now-requested.get(orderId)<15_000)) return;
-    for (const [key, at] of requested) if (now-at>=15_000) requested.delete(key);
-    requested.set(orderId, now);
+    if (!invoice || !eligible(invoice)) return;
+    if (inFlight.has(orderId)) return inFlight.get(orderId);
+    if (requested.has(orderId) && now-requested.get(orderId).at<15_000) return requested.get(orderId).task;
+    for (const [key, { at }] of requested) if (now-at>=15_000) requested.delete(key);
+
     store.run('UPDATE learning_provider_invoices SET next_check_at=? WHERE ref=?', now + 15_000, invoice.ref);
-    return refresh(owner, orderId);
+    const task = refresh(owner, orderId);
+    requested.set(orderId, { at: now, task });
+    return task;
   }
   return {
     issue, refresh, reserve, requestCheck,
@@ -289,7 +293,7 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
               AND o.status='pending' AND o.expires_at>? AND o.buyer_id=i.owner_id AND o.amount=i.amount AND o.buyer_role=i.buyer_role
             ${ownerFilter}
             ORDER BY i.next_check_at, i.created_at LIMIT 1`, now, now, now, ...ownerParams);
-          if (row) store.run('UPDATE learning_provider_invoices SET next_check_at=? WHERE ref=?', now + (now - row.created_at < 5 * 60_000 ? 15_000 : 60_000), row.ref);
+          if (row) store.run('UPDATE learning_provider_invoices SET next_check_at=? WHERE ref=?', now + (now - row.created_at < 10 * 60_000 ? 15_000 : 60_000), row.ref);
           return row;
         });
         if (!invoice) break;

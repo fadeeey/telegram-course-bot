@@ -16,9 +16,9 @@ test('existing invoice SBP uses one unauthenticated bounded request and validate
     await assert.rejects(existingInvoiceSbpLink({ terminal:'https://merchant.example/', invoiceId:'42', fetcher:async()=>response }));
   }
 });
-test('SBP is opt-in, bound to active buyer and invoice, and falls back without creating another', async () => {
-  let response = { qr_link: 'https://qr.nspk.ru/ABC' }, calls = 0;
-  const app = createLearningApplication(':memory:', { secret:'fixture', botId:1, username:'test_bot', now:()=>1000000, config:{environment:'paykeeper-live-test', standardPrice:10000, amdPrice:10000}, payment:{mode:'paykeeper-live-test',terminal:'https://merchant.example/',method:'',client:{},fiscalProfile:'service_full_no_vat',allowedOwner:11,additionalAllowedOwner:22,sbpEnabled:true,sbpFetcher:async()=>{calls++;return json(response);}} });
+test('legacy SBP callback is bound to the active buyer and reopens the same unified invoice', async () => {
+  let calls = 0;
+  const app = createLearningApplication(':memory:', { secret:'fixture', botId:1, username:'test_bot', now:()=>1000000, config:{environment:'paykeeper-live-test', standardPrice:10000, amdPrice:10000}, payment:{mode:'paykeeper-live-test',terminal:'https://merchant.example/',method:'',client:{},fiscalProfile:'service_full_no_vat',allowedOwner:11,additionalAllowedOwner:22,sbpEnabled:true,sbpFetcher:async()=>{calls++;throw Error("unexpected request");}} });
   try {
     app.store.observe({id:11}); const order = app.store.checkout(11,{buyerRole:'parent'});
     app.payments.reserve(11,order.id,'parent');
@@ -28,22 +28,16 @@ test('SBP is opt-in, bound to active buyer and invoice, and falls back without c
     assert.equal(await app.handle(33,action,undefined,context(33)), undefined);
     assert.equal(calls,0);
     const result = await app.handle(11,action,undefined,context(11));
-    assert.equal(result.reply_markup.inline_keyboard[0][0].url,'https://qr.nspk.ru/ABC');
-    assert.equal(result.reply_markup.inline_keyboard[1][0].url,'https://merchant.example/bill/42');
-    assert.equal(result.reply_markup.inline_keyboard[1][0].text,'💳 Оплатить картой');
-    assert.match(result.text,/При включённом VPN страница оплаты картой или переход в банк через СБП могут не открыться\./);
-    response = {unknown:'value'};
-    const fallback = await app.handle(11,action,undefined,context(11));
-    assert.match(fallback.text,/СБП сейчас недоступна/);
-    assert.equal(fallback.reply_markup.inline_keyboard[0][0].url,'https://merchant.example/bill/42');
-    assert.equal(fallback.reply_markup.inline_keyboard[0][0].text,'💳 Оплатить картой');
+    assert.equal(result.reply_markup.inline_keyboard[0][0].url,'https://merchant.example/bill/42');
+    assert.equal(result.reply_markup.inline_keyboard[0][0].text,'💳 Перейти к оплате');
+    assert.match(result.text,/100 ₽[\s\S]*отключите VPN/);
     assert.equal(app.store.one('SELECT count(*) n FROM learning_provider_invoices').n,1);
     app.store.run("UPDATE orders SET status='cancelled' WHERE id=?",order.id);
-    assert.match((await app.handle(11,action,undefined,context(11))).text,/недоступен/); assert.equal(calls,2);
+    assert.match((await app.handle(11,action,undefined,context(11))).text,/недоступен/); assert.equal(calls,0);
   } finally { app.close(); }
 });
 
-test('production checkout opt-in reuses the active invoice at its actual amount; default is off', async () => {
+test('production checkout always uses a single payment link independently of the legacy flag', async () => {
   for (const enabled of [false, true]) {
     let calls=0;
     const app = createLearningApplication(':memory:', { secret:'fixture', botId:1, username:'production_bot', now:()=>1000000, config:{environment:'paykeeper-live'}, payment:{mode:'paykeeper-live',terminal:'https://merchant.example/',method:'',client:{},fiscalProfile:'service_full_no_vat',sbpEnabled:enabled,sbpFetcher:async()=>{calls++;return json({qr_link:'https://qr.nspk.ru/XYZ'});}} });
@@ -52,13 +46,12 @@ test('production checkout opt-in reuses the active invoice at its actual amount;
       app.payments.reserve(11,order.id,'parent');
       app.store.run("UPDATE learning_provider_invoices SET invoice='42',url='https://merchant.example/bill/42' WHERE order_id=?",order.id);
       const notice=app.prepareNotice({kind:'payment-invoice',recipient:11,data:{order_id:order.id}});
-      assert.equal(notice.reply_markup.inline_keyboard.some(row=>row[0].callback_data?.startsWith('sbp-')),enabled);
-      assert.equal(notice.reply_markup.inline_keyboard[0][0].text, enabled ? '💳 Оплатить картой' : '💳 Перейти к оплате');
-      if (enabled) assert.match(notice.text,/При включённом VPN страница оплаты картой или переход в банк через СБП могут не открыться\./);
+      assert.equal(notice.reply_markup.inline_keyboard.some(row=>row[0].callback_data?.startsWith('sbp-')),false);
+      assert.equal(notice.reply_markup.inline_keyboard[0][0].text,'💳 Перейти к оплате');
+      assert.match(notice.text,/3\s999 ₽[\s\S]*отключите VPN/);
       const result=await app.handle(11,'sbp-parent:'+order.id,undefined,context(11));
-      if(enabled) assert.equal(result.reply_markup.inline_keyboard[0][0].url,'https://qr.nspk.ru/XYZ');
-      else assert.equal(result,undefined);
-      assert.equal(calls,Number(enabled));
+      assert.deepEqual(result,notice);
+      assert.equal(calls,0);
     } finally {app.close();}
   }
 });

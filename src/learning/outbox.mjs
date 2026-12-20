@@ -39,7 +39,7 @@ export function createOutbox(store, { authorizeReconciliation = () => false, exc
   }
   function trace(job, t) { store.event("architecture_transition", job.recipient, {machineId:"delivery",transitionId:t.id,ruleIds:t.ruleIds,effects:t.effects,jobKey:job.key}); }
   const recipientFilter = allowedRecipients ? JSON.stringify([...allowedRecipients]) : null;
-  function claim() {
+  function claim(onlyKey = null) {
     return store.tx(() => {
       const now = store.now();
       // A process can die after Telegram accepted the send. Keep that attempt visible.
@@ -47,7 +47,7 @@ export function createOutbox(store, { authorizeReconciliation = () => false, exc
       store.run("UPDATE outbox SET status='uncertain' WHERE status='leased' AND leased_until<=?", now);
       transition("pending","cancelled");
       store.run("UPDATE outbox SET status='cancelled' WHERE status='pending' AND expires_at<=?", now);
-      const job = store.one("SELECT * FROM outbox WHERE status='pending' AND due_at<=? AND (? IS NULL OR recipient<>? OR kind='block-open') AND (? IS NULL OR recipient IN (SELECT value FROM json_each(?))) ORDER BY priority,due_at,key LIMIT 1", now, excludedRecipient ?? null, excludedRecipient ?? null, recipientFilter, recipientFilter);
+      const job = store.one("SELECT * FROM outbox WHERE status='pending' AND due_at<=? AND (? IS NULL OR key=?) AND (? IS NULL OR recipient<>? OR kind='block-open') AND (? IS NULL OR recipient IN (SELECT value FROM json_each(?))) ORDER BY priority,due_at,key LIMIT 1", now, onlyKey, onlyKey, excludedRecipient ?? null, excludedRecipient ?? null, recipientFilter, recipientFilter);
       if (!job) return;
       const t=transition("pending","leased");
       store.run("UPDATE outbox SET status='leased',leased_until=?,attempts=attempts+1 WHERE key=?", now + 2 * minute, job.key);
@@ -70,10 +70,10 @@ export function createOutbox(store, { authorizeReconciliation = () => false, exc
   const updateBlocked = (account, isBlocked) => isBlocked
     ? store.run("INSERT OR REPLACE INTO blocked_chats VALUES (?,?)", account, store.now())
     : store.run("DELETE FROM blocked_chats WHERE account_id=?", account);
-  function tick(call, prepare) {
+  function tick(call, prepare, onlyKey) {
     return (async () => {
       for (let index = 0; index < 8; index++) {
-        const job = claim();
+        const job = claim(onlyKey);
         if (!job) return;
         let notice;
         try {
@@ -98,6 +98,13 @@ export function createOutbox(store, { authorizeReconciliation = () => false, exc
             recipient, store.now(), sent?.message_id ?? null, job.key);
           if(result.changes) {
             trace(job,t);
+            if (job.kind === "payment") {
+              const invoice = store.one("SELECT message_id FROM outbox WHERE key=? AND recipient=? AND status='sent'", "payment-invoice:" + job.data.order_id, recipient);
+              if (invoice?.message_id && invoice.message_id !== sent?.message_id) {
+                try { await call("editMessageReplyMarkup", { chat_id: recipient, message_id: invoice.message_id, reply_markup: { inline_keyboard: [] } }); }
+                catch { /* The invoice may already have been deleted. */ }
+              }
+            }
             if (["training", "homework", "checkin", "marketing"].includes(job.kind) && Number.isSafeInteger(sent?.message_id) && sent.message_id > 0) {
               try {
                 store.run("INSERT OR IGNORE INTO outbox_temporary_history(recipient,message_id) VALUES (?,?)", recipient, sent.message_id);
