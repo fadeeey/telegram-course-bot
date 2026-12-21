@@ -142,7 +142,7 @@ export function createLearningDialog(store, {
       case "rules":
       case "rules-settings":
         return screen(rulesText,
-          action === "rules-settings" && [button("Назад", "settings")], action !== "rules-settings" && [button("Назад", origin === "about" ? "about" : "start")]);
+          action === "rules-settings" && [button("Назад", "settings-course")], action !== "rules-settings" && [button("Назад", origin === "about" ? "about" : "start")]);
       case "demo": {
         const lesson = learningLessons[0];
         const firstView = !store.one("SELECT 1 FROM events WHERE type='free_video_opened' AND account_id=? LIMIT 1", id);
@@ -218,7 +218,7 @@ export function createLearningDialog(store, {
       }
       case "receipts": {
         const receipts = store.all("SELECT kind,created_at FROM learning_receipts WHERE account_id=? ORDER BY created_at DESC", id);
-        return screen(receipts.length ? "Подтверждения\n\n" + receipts.map(r => r.kind === "payment" ? (simulatedPayment ? "Тестовая оплата подтверждена, списания не было." : "Оплата была подтверждена.") : "Семейная привязка была подтверждена. Актуальный доступ — в разделе курса.").join("\n") : "Подтверждений пока нет.", [menu]);
+        return screen(receipts.length ? "Подтверждения\n\n" + receipts.map(r => r.kind === "payment" ? (simulatedPayment ? "Тестовая оплата подтверждена, списания не было." : "Оплата была подтверждена.") : "Семейная привязка была подтверждена. Актуальный доступ — в разделе курса.").join("\n") : "Подтверждений пока нет.", [button("Назад", "settings-course")], [menu]);
       }
       case "id":
         return screen("ID вашего аккаунта: " + id, [menu]);
@@ -314,6 +314,9 @@ export function createLearningDialog(store, {
       const begin = (kind, data = {}) => store.run(`INSERT INTO learning_forms VALUES (?,?,?,?)
         ON CONFLICT(account_id) DO UPDATE SET kind=excluded.kind,data=excluded.data,expires_at=excluded.expires_at`,
       id, kind, JSON.stringify(data), store.now() + 20 * 60_000);
+      // Leaving a reply invalidates both the input target and its confirmation.
+      if (['support-reply', 'support-confirm', 'support-ask', 'support-more'].includes(current?.kind) &&
+          action !== 'input' && !action.startsWith('support-send:') && !action.startsWith('telegram:')) clear();
       const args = { id, action, input, context, account: store.account(id), begin, clear,
         form: current && { kind: current.kind, ...JSON.parse(current.data) } };
       try {

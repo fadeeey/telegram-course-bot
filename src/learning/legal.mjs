@@ -102,11 +102,12 @@ function pagesFor(body) {
 }
 
 export function legalScreen(bundle, action) {
-  const root = 'legal';
-  const back = button('Назад', 'help');
+  const settings = action === 'legal-settings' || action.startsWith('legal-settings:');
+  const root = settings ? 'legal-settings' : 'legal';
+  const back = button('Назад', settings ? 'settings-course' : 'help');
   const status = 'Документы курса';
   if (bundle?.status !== 'approved') {
-    return screen('Актуальные документы сейчас недоступны.', [back]);
+    return screen('📄 Документы курса\n\nДокументы сейчас недоступны. После публикации их можно будет открыть здесь.', [back]);
   }
   const version = 'Версия ' + bundle.version + ' · действует с ' + bundle.effectiveFrom;
   if (action === root) {

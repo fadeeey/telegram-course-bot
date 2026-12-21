@@ -15,8 +15,9 @@ test('owner-only order and rules have safe navigation', t=>{
     assert.ok(!buttons(app.handle(id,'settings')).some(b=>b.callback_data==='my-order'));
     const denied=app.handle(id,'my-order'); assert.match(denied.text,/Заказ не найден/); assert.doesNotMatch(denied.text,/399|Оплачен/);
   }
-  assert.ok(buttons(app.handle(1,'settings')).some(b=>b.callback_data==='rules-settings'));
-  assert.ok(buttons(app.handle(1,'rules-settings')).some(b=>b.callback_data==='settings'));
+  assert.ok(buttons(app.handle(1,'settings')).some(b=>b.callback_data==='settings-course'));
+  assert.ok(buttons(app.handle(1,'settings-course')).some(b=>b.callback_data==='rules-settings'));
+  assert.ok(buttons(app.handle(1,'rules-settings')).some(b=>b.callback_data==='settings-course'));
 });
 
 test('rules and free video have safe navigation', t=>{

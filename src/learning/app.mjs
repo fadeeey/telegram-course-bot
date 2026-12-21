@@ -33,14 +33,14 @@ export function createLearningApplication(path, {
     const profiles = createProfiles(store, family.access);
     const blocks = createBlocks(store, { access: family.access, media, remindersEnabled, profile: profiles.profile, enqueue: outbox.enqueue });
     const reminders = createReminders(store, { family, profiles, blocks, outbox, enabled: remindersEnabled, marketingEnabled: enabled, username });
-    support = createSupport(store, { family, outbox, adminIds, legalDocuments, homeworkView: (id, blockId, enrollmentId) => {
+    support = createSupport(store, { family, outbox, adminIds, ownerIds, legalDocuments, homeworkView: (id, blockId, enrollmentId) => {
       const member = family.access(id);
       if (!member || member.role === "locked" || (enrollmentId && member.id !== enrollmentId)) return;
       if (["shared", "athlete"].includes(member.role) && !store.one("SELECT 1 FROM learning_rules_acceptance WHERE account_id=? AND enrollment_id=? AND version=1", id, member.id)) return;
       return { enrollmentId: member.id, view: blocks.handle({ id, action: `homework:${blockId}` }) };
     } });
     const audience = createAudience(store, { family, authorize: support.authorized, enabled });
-    const owner = createOwner(store, { ownerIds, grants, audience, username });
+    const owner = createOwner(store, { ownerIds, grants, audience, username, support });
     const onPurchase = (id, member, firstPurchase) => {
       if (firstPurchase) family.initializeChoice(member);
       audience.cancelCampaign(id);
@@ -201,7 +201,7 @@ export function createLearningApplication(path, {
             if (job.kind === "reply") {
               const reply = support.preparation(job);
               if (!reply) return;
-              return { ...reply, reply_markup: username && { inline_keyboard: [[{ text: "💬 Открыть обращение", url: "https://t.me/" + username + "?start=go_ticket_" + reply.ticketId }]] } };
+              return { ...reply, reply_markup: username ? { inline_keyboard: [[{ text: "💬 Открыть обращение", url: "https://t.me/" + username + "?start=go_ticket_" + reply.ticketId }]] } : reply.reply_markup };
             }
             return reminders.preparation(job);
     }

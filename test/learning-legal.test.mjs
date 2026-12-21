@@ -238,7 +238,9 @@ test('production ignores the staging bundle and serves only current approved doc
   put(draft);
   assert.doesNotMatch(handle('start').text, /Ознакомьтесь с документами/);
   assert.equal(app.store.one("SELECT name FROM sqlite_master WHERE name='learning_beta_assent'"), undefined);
-  assert.equal(target(handle('help'), /^legal$/), undefined);
+  assert.equal(target(handle('help'), /^legal$/), 'legal');
+  assert.match(handle('legal').text, /Документы сейчас недоступны/);
+  assert.equal(handle('documents').text, handle('legal').text);
   put({ ...approved, documents: docs }, 'legal-approved.json');
   assert.equal(load(), undefined);
   put({ ...approved, validUntil: '2026-12-17' }, 'legal-approved.json');
@@ -252,6 +254,11 @@ test('production ignores the staging bundle and serves only current approved doc
   rmSync(join(temp, 'legal-approved.json'));
   put(approved, 'legal-approved.json');
   assert.equal(target(handle('help'), /^legal$/), 'legal');
+  const fromSettings = handle('legal-settings');
+  const page = handle(target(fromSettings, /^legal-settings:privacy:/));
+  assert.match(page.text, /Текст политики/);
+  assert.equal(target(page, /^legal-settings$/), 'legal-settings');
+  assert.equal(target(fromSettings, /^settings-course$/), 'settings-course');
   const detail = handle('legal:privacy:1');
   assert.match(detail.text, /Версия 2026-12-17\.1 · действует с 2026-12-17/);
   assert.match(detail.text, /Текст политики/);

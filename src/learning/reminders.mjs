@@ -275,15 +275,14 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
     const access = family.access(id);
     const user = store.account(id);
     const ownsParentOrder = store.one("SELECT id FROM orders WHERE buyer_id=? AND buyer_role='parent' LIMIT 1", id);
-    return screen("Настройки", [button("Как обращаться к вам", "account-name")], ["athlete", "shared"].includes(access?.role) && [profileButton, trainingButton],
+    return screen("Настройки", [button("Как обращаться к вам", "account-name"), button("Мои данные", "support-settings-data")], ["athlete", "shared"].includes(access?.role) && [profileButton, trainingButton],
       ["athlete", "shared"].includes(access?.role) && [prefsButton, habitButton],
       access?.role === "parent" && [button("🔔 Уведомления родителю", "parent-notifications")],
       !access && user?.audience === "athlete" && store.purchaseEligibility(id) === "available" && [buy],
       !access && user?.audience === "adult" && (marketingEnabled || user.marketing) && [button(user.marketing ? "Отключить напоминания о курсе" : "Напомнить о курсе", user.marketing ? "marketing:off" : "marketing:ask")],
       ownsParentOrder && [button("Мой заказ", "my-order")],
       access && (access.role === "parent" || access.buyer_id === id) && access.role !== "locked" && [button("👨‍👩‍👧 Семейный доступ", "family")],
-      [button("Правила курса", "rules-settings"), button("✨ Как получить максимум", "course-tips")],
-      [button("Подтверждения", "receipts"), button("Мои данные", "privacy")], [menu]);
+      [button("📚 О курсе и документы", "settings-course")], [menu]);
   }
   function prefs(id) {
     editable(id);
@@ -327,6 +326,10 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       if (action === "telegram:block") store.run("UPDATE accounts SET marketing=0 WHERE id=?", id);
       return;
     }
+    if (action === "settings-course") return screen("📚 О курсе и документы",
+      [button("Правила курса", "rules-settings"), button("✨ Как получить максимум", "course-tips")],
+      [button("📄 Документы курса", "legal-settings"), button("Подтверждения", "receipts")],
+      [button("Назад", "settings")], [menu]);
     if (action === "settings") { if (form?.kind === "account-name" || /^(?:profile|train):/.test(form?.kind ?? "") || form?.kind === "pref:quiet") clear(); return settings(id); }
     const [, operation, key, value] = action.split(":");
     if (action === "preferences") { if (form?.kind === "pref:quiet") clear(); return prefs(id); }
