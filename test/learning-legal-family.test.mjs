@@ -39,11 +39,8 @@ function setup(t,role='parent') {
   }
   async function onboarding(id,view) {
     assert.match(view.text,/^Персональные данные/);
-    const profile=await tap(id);
-    assert.match(profile.text,/^Персонализация профиля/);
-    const rules=await tap(id,target(profile,'legal-beta:decline:'));
-    assert.match(rules.text,/^Как проходить курс/);
-    return tap(id);
+    const next=await tap(id,target(view,'legal-beta:decline:'));
+    return next.text.startsWith('Как проходить курс') ? tap(id) : next;
   }
   return {app,store,order,enrollment,send,tap,onboarding,docs,advance:ms=>{now+=ms;}};
 }
@@ -63,6 +60,7 @@ for (const role of ['parent','athlete']) test('Telegram connects a '+role+' buye
   assert.ok(!JSON.stringify(store.all('SELECT * FROM beta_steps')).includes(inv.token));
   const consent=await onboarding(20,first);
   assert.match(consent.text,/Семейный доступ/);
+  assert.equal(store.one("SELECT count(*) n FROM beta_choices WHERE account_id=20 AND purpose='profile'").n,0);
   assert.ok(consent.text.includes(label));
   assert.ok(consent.text.includes('Роль покупателя: '+(role==='parent'?'родитель':'спортсмен')));
   assert.ok(!consent.text.includes(token));
@@ -157,7 +155,9 @@ test('declining optional profile leaves free video and paid course available, wi
   const home=await send(20,'/start');
   assert.doesNotMatch(home.text,/Привет! Я Нина Соснина|Персонализация профиля/);
   assert.deepEqual(keyboard(intro),keyboard(home));
-  const demo=app.handle(20,'demo',undefined,{chatType:'private',chat:chat(20),user:user(20)});
+  const rules=app.handle(20,'demo',undefined,{chatType:'private',chat:chat(20),user:user(20)});
+  assert.match(rules.text,/^Как проходить курс/);
+  const demo=app.handle(20,target(rules,'legal-beta:confirm:'),undefined,{chatType:'private',chat:chat(20),user:user(20)});
   assert.equal(demo.clip,'lesson-1');
   assert.equal(store.account(20).name,null);
   assert.equal(store.one("SELECT count(*) n FROM beta_choices WHERE purpose='offer'").n,0);
@@ -204,7 +204,7 @@ for (const role of ['parent','athlete']) test('zero price requires a separate '+
   const order=store.checkout(20,{code:'ZERO',buyerRole:role});
   const activate='activate-'+role+':'+order.id;
   const terms=await tap(20,activate);
-  assert.match(terms.text,/при подтверждении бесплатной активации/);
+  assert.match(terms.text,/Перед бесплатной активацией/);
   const card=await tap(20);
   assert.equal(target(card,'activate-'),activate);
   assert.equal(app.family.access(20),undefined);

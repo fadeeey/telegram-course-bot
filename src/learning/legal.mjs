@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
-import { button, migrate, screen, money } from './ui.mjs';
+import { button, migrate, screen } from './ui.mjs';
 
 const titles = {
   offer: 'Договор-оферта',
@@ -161,7 +161,7 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
   const choice = (id, purpose, rev, scope = '') => store.one(
     'SELECT allowed FROM beta_choices WHERE account_id=? AND purpose=? AND revision=? AND scope=?',
     id, purpose, rev[purpose], scope)?.allowed;
-  const ready = (id, rev) => choice(id,'privacy',rev) && choice(id,'profile',rev) != null && choice(id,'rules',rev);
+  const ready = (id, rev) => choice(id,'privacy',rev) && choice(id,'rules',rev);
   const scopeOf = o => [o.id,o.buyer_role,o.amount,o.snapshot].join(':');
   const invitationLabel = id => 'Приглашение № ' + digest(['invitation',id]).slice(0,8).toUpperCase();
   const familyScope = (invite,guest) => [invite.id,invite.buyer_id,guest,invite.role].join(':');
@@ -175,7 +175,7 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
     const bundle = legalDocuments(), order = store.pendingOrder(id);
     if (!eligible(id) || bundle?.status !== 'draft' || !order) return false;
     const rev = revisions(bundle);
-    return Boolean(ready(id,rev) && choice(id,'offer',rev,scopeOf(order)));
+    return Boolean(choice(id,'privacy',rev) && choice(id,'offer',rev,scopeOf(order)));
   }
   function personal(id) {
     if (!eligible(id)) return true;
@@ -193,6 +193,11 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
         (context.user && (context.user.id !== id || context.user.is_bot))) return unavailable();
     const material = action === 'documents' || action.startsWith('legal-beta:');
     const form = action === 'input' && store.one('SELECT kind,data FROM learning_forms WHERE account_id=? AND expires_at>?', id,store.now());
+    // Free text (even a plausible name) cannot stand in for the explicit profile decision.
+    if (action === 'input' && !form) {
+      const pending = store.one("SELECT input FROM beta_steps WHERE account_id=? AND action='start' AND purpose='profile' AND expires_at>?",id,store.now());
+      if (pending) return route(id,'start',pending.input,context);
+    }
     const entering = action === 'start' || action === 'demo' || action === 'demo:about' || !store.account(id);
     const profile = ['account-name','profile:name','profile:preferred'].includes(action) ||
       ['account-name','onboarding-name','profile:name','profile:preferred'].includes(form?.kind);
@@ -271,18 +276,28 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
       scope = scopeOf(order);
     }
     const modifying = ['account-name','profile:name','profile:preferred'].includes(action);
-    const required = ['privacy','profile','rules', ...(invitation ? ['family'] : order ? ['offer'] : [])];
+    const firstName = action === 'start' && !family.access(id) &&
+      !store.one('SELECT 1 FROM learning_address WHERE account_id=?',id) && choice(id,'profile',rev) == null;
+    const required = [firstName ? 'profile' : 'privacy'];
+    if (modifying) required.push('profile');
+    if (isGuest || action === 'demo' || action === 'demo:about') required.push('rules');
+    if (invitation) required.push('family');
+    if (order) required.push('offer');
     for (const purpose of required) {
       const target = ['family','offer'].includes(purpose) ? scope : '';
       const previous = choice(id,purpose,rev,target);
-      if (previous || (purpose === 'profile' && previous === 0 && !modifying)) continue;
-      const revision = digest([purpose,rev[purpose],target,action]);
+      if (previous) continue;
+      const revision = digest(firstName ? [purpose,rev.profile,rev.privacy,action] : [purpose,rev[purpose],target,action]);
       if (step?.purpose === purpose && step.revision === revision) {
         const yes = mark[1] === 'confirm';
         if (!yes && purpose !== 'profile') {
           return screen(purpose === 'family' ? 'Семейная связь не создана.' : 'Действие отменено.',[button('На главную','start')]);
         }
         store.run('INSERT OR REPLACE INTO beta_choices VALUES(?,?,?,?,?,?)',id,purpose,target,rev[purpose],Number(yes),store.now());
+        // The policy was presented alongside the choice. Neither link grants permission.
+        if (firstName && !choice(id,'privacy',rev)) {
+          store.run('INSERT OR REPLACE INTO beta_choices VALUES(?,?,?,?,?,?)',id,'privacy','',rev.privacy,1,store.now());
+        }
         if (!yes && purpose === 'profile') {
           store.run('UPDATE learning_address SET address=NULL,completed=1 WHERE account_id=?',id);
           store.run("DELETE FROM learning_forms WHERE account_id=? AND kind IN ('onboarding-name','account-name','profile:name','profile:preferred')",id);
@@ -296,15 +311,15 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
       store.run('INSERT OR REPLACE INTO beta_steps VALUES(?,?,?,?,?,?,?)',id,nonce,purpose,revision,action,savedInput,
         Math.min(store.now()+20*60_000,invitation?.expires_at ?? Infinity,order?.expires_at ?? Infinity));
       let text, confirm, links = {}, decline;
-      if (purpose === 'privacy') {
-        text = 'Персональные данные\n\nОзнакомьтесь с политикой обработки персональных данных.';
-        links = {privacy:'политикой обработки персональных данных'};
-        confirm = 'Ознакомился с политикой';
-      } else if (purpose === 'profile') {
-        text = 'Персонализация профиля\n\nРазрешаете вести профиль и обращаться к вам по имени? См. раздел 1 документа «Отдельные согласия». Отказ не мешает покупке и прохождению курса.';
-        links = {consent:'Отдельные согласия'};
-        confirm = 'Разрешаю персонализацию';
-        decline = 'Продолжить без персонализации';
+      if (purpose === 'privacy' || purpose === 'profile') {
+        text = 'Персональные данные\n\nОзнакомьтесь с политикой обработки персональных данных и отдельным согласием на обработку персональных данных.';
+        links = {privacy:'политикой обработки персональных данных',consent:'отдельным согласием на обработку персональных данных'};
+        confirm = 'Продолжить';
+        if (purpose === 'profile') {
+          text += '\n\n👋 Как тебя зовут? Если разрешишь вести и персонализировать профиль по разделу 1 согласия, бот сможет обращаться к тебе по имени. Этот шаг можно пропустить. Курс останется доступным.';
+          confirm = 'Разрешаю и укажу имя';
+          decline = 'Пропустить';
+        }
       } else if (purpose === 'rules') {
         text = rulesText;
         confirm = 'Принимаю правила курса';
@@ -327,12 +342,10 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
         confirm = isBuyer ? 'Разрешаю доступ и подтверждаю связь' : 'Разрешаю семейный доступ';
         decline = 'Не подключать';
       } else {
-        text = 'Условия участия\n\nЗаказ на курс · ' + (order.buyer_role === 'parent' ? 'родитель' : 'спортсмен') +
-          ' · ' + money(order.amount) + '\n\nОзнакомьтесь с договором-офертой и подтвердите условия. ' +
-          (order.amount === 0 ? 'Договор заключается при подтверждении бесплатной активации.' : 'Договор заключается при полной оплате.');
+        text = 'Условия участия\n\n' + (order.amount === 0 ? 'Перед бесплатной активацией' : 'Перед оплатой') +
+          ' ознакомьтесь с договором-офертой и подтвердите принятие его условий.';
         links = {offer:'договором-офертой'};
-        confirm = 'Подтверждаю условия';
-        decline = 'Отмена';
+        confirm = 'Принимаю условия';
       }
       const rows = [[{text:confirm,callback_data:'legal-beta:confirm:'+nonce}]];
       if (decline) rows.push([{text:decline,callback_data:'legal-beta:decline:'+nonce}]);
