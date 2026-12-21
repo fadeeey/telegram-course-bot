@@ -192,16 +192,15 @@ test('changing time zone before delivery waits for the current local evening', a
   advance(job.due_at-store.now());await send();assert.equal(sent.length,1);assert.equal(JSON.parse(job.data).enrollment_id,member.id);
 });
 
-test('after-training follow-up defers through quiet hours and honours weekly cap', async t => {
+test('after-training follow-up never shifts through quiet hours to the next morning', async t => {
   const {store,reminders,profiles,member,sent,send,advance}=setup(t);
   store.run("UPDATE learning_catalogs SET content=json_set(content,'$.lessons[0].practiceType','training')");
   reminders.setPreferences(1,{enabled:1});profiles.saveSlot(1,{weekday:4,start:19*60,end:20*60});
   advance(day);reminders.plan();const job=store.one("SELECT * FROM outbox WHERE kind='training'");
-  assert.equal(job.due_at,Date.parse('2026-12-03T18:00:00Z'));assert.equal(job.expires_at,job.due_at+day);
+  assert.equal(job.due_at,Date.parse('2026-12-03T18:00:00Z'));assert.equal(job.expires_at,job.due_at+15*60_000);
   advance(job.due_at-store.now());await send();assert.equal(sent.length,0);
-  const deferred=store.one('SELECT * FROM outbox WHERE key=?',job.key);assert.equal(deferred.due_at,Date.parse('2026-12-04T06:00:00Z'));
-  for(let i=1;i<=3;i++) store.run("INSERT INTO outbox(key,recipient,kind,priority,due_at,data,status,sent_at) VALUES(?,1,'checkin',3,?,'{}','sent',?)",'cap:'+i,store.now(),store.now()-i*day);
-  advance(deferred.due_at-store.now());await send();assert.equal(sent.length,0);assert.equal(store.one('SELECT status FROM outbox WHERE key=?',job.key).status,'cancelled');
+  assert.equal(store.one('SELECT status FROM outbox WHERE key=?',job.key).status,'cancelled');
+  advance(12*60*60_000);reminders.plan();await send();assert.equal(sent.length,0);
   assert.equal(JSON.parse(job.data).enrollment_id,member.id);
 });
 
@@ -386,5 +385,36 @@ test("announcements follow the existing release event through the final block",a
     assert.ok(sent.at(-1).text.startsWith("🎬 Блок "+(n+1)+". "));
     assert.ok(sent.at(-1).text.includes(n===5?"Финальный блок доступен к просмотру!":"Новый блок доступен к просмотру!"));
     assert.ok(sent.at(-1).reply_markup.inline_keyboard[0][0].url.endsWith("go_block_lesson-"+(n+1)));
+  }
+});
+
+test('completed work during the pause never schedules calendar checkins, even with old jobs',async t=>{
+  const {store,reminders,profiles,member,blocks,outbox,sent,send,advance}=setup(t);
+  for(const weekday of [3,5])profiles.saveSlot(1,{weekday,start:19*60,end:21*60});
+  blocks.homework(1,'lesson-1','done');
+  outbox.enqueue({key:'legacy-checkin',recipient:1,kind:'checkin',data:{enrollment_id:member.id,profile_version:profiles.profile(member.id).version}});
+  for(let n=0;n<6;n++){reminders.plan();await send();advance(day);}
+  assert.deepEqual(sent,[]);
+  assert.deepEqual(store.all("SELECT status FROM outbox WHERE kind='checkin'").map(x=>x.status),['cancelled']);
+});
+
+test('training delivery rechecks current assignment, clock, profile, mute, weekly cap and opt-outs',async t=>{
+  for(const variant of ['completed','disabled','muted','cap','late','zone','removed','legacy','valid']){
+    const {store,reminders,profiles,blocks,member,sent,send,advance}=setup(t);
+    store.run("UPDATE learning_catalogs SET content=json_set(content,'$.lessons[0].practiceType','training')");
+    profiles.saveField(1,'zone','UTC+05:30');
+    const slot=profiles.saveSlot(1,{weekday:4,start:18*60,end:19*60});
+    advance(day);reminders.plan();reminders.plan();
+    const job=store.one("SELECT * FROM outbox WHERE kind='training'");
+    assert.equal(job.due_at,Date.parse('2026-12-03T14:30:00Z'));
+    if(variant==='completed')blocks.homework(1,'lesson-1','done');
+    if(variant==='disabled')reminders.setPreferences(1,{disabled:'["checkin"]'});
+    if(variant==='muted')reminders.setPreferences(1,{muted_until:job.due_at+day});
+    if(variant==='zone')profiles.saveField(1,'zone','Europe/Moscow');
+    if(variant==='removed')profiles.removeSlot(1,slot.id);
+    if(variant==='legacy')store.run("UPDATE outbox SET data=json_set(data,'$.cadence','training-v2') WHERE key=?",job.key);
+    if(variant==='cap')for(let i=1;i<=3;i++)store.run("INSERT INTO outbox(key,recipient,kind,priority,due_at,data,status,sent_at) VALUES(?,1,'habit',3,?,'{}','sent',?)",'cap:'+i,store.now(),store.now()-i*day);
+    advance(job.due_at-store.now()+(variant==='late'?16*60_000:0));await send();await send();
+    assert.equal(sent.length,variant==='valid'?1:0,variant);
   }
 });

@@ -8,7 +8,7 @@ const prefsButton = button("🔔 Уведомления", "preferences");
 const habitButton = button("🌱 Мои привычки", "habits");
 const profileButton = button("👤 Профиль", "profile");
 const trainingButton = button("📅 Тренировки", "training");
-const kinds = { training: "Тренировки", homework: "Домашние задания", habit: "Привычки", checkin: "Короткие вопросы" };
+const kinds = { training: "Тренировки", homework: "Домашние задания", habit: "Привычки", checkin: "Вопросы после тренировки" };
 const softKinds = Object.keys(kinds);
 const uuid = /^[a-f0-9-]{36}$/;
 
@@ -111,6 +111,8 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
     return Boolean(store.one(`SELECT 1 FROM outbox WHERE kind='homework' AND status IN ('sent','uncertain','leased')
       AND key<>? AND json_extract(data,'$.enrollment_id')=? AND json_extract(data,'$.block')=? LIMIT 1`, except, enrollment, block));
   }
+  const trainingPractice = lesson => ["training", "observation", "repetition"].includes(lesson?.practiceType);
+  const afterWindow = 15 * minute;
   function plansFor(id, access) {
     const now = store.now();
     const info = profiles.profile(access.id);
@@ -126,15 +128,17 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       outbox.enqueue({ key: kind + ":" + access.id + ":" + id + ":" + info.version + ":" + identity, recipient: id,
         kind, dueAt: when, expiresAt: expires, data: { enrollment_id: access.id, profile_version: info.version, ...data } });
     };
-    if (current && ["training", "observation", "repetition"].includes(current.practiceType)) {
+    if (trainingPractice(current)) {
       for (const slot of trainingSlots) {
+        // A newly watched lesson or a schedule edited after the session must not backfill a question.
+        if (step.watched_at > slot.start || info.updated_at > slot.start) continue;
         const suffix = ":" + slot.key;
         if (store.one(`SELECT 1 FROM outbox WHERE kind='training' AND status IN ('sent','uncertain','leased')
           AND json_extract(data,'$.enrollment_id')=? AND json_extract(data,'$.block')=? AND substr(key,-length(?))=? LIMIT 1`, access.id, current.id, suffix, suffix)) continue;
-        if (slot.end == null) soft("training", "v2:" + current.id + ":before:" + slot.key, slot.start - config.trainingBeforeMinutes * minute, slot.start, { block: current.id, phase: "before", cadence: "training-v2" });
+        if (slot.end == null) soft("training", "v3:" + current.id + ":before:" + slot.key, slot.start - config.trainingBeforeMinutes * minute, slot.start, { block: current.id, phase: "before", cadence: "training-v3", occurrence: slot.key });
         else {
           const after = slot.end + config.trainingAfterMinutes * minute;
-          soft("training", "v2:" + current.id + ":after:" + slot.key, after, after + day, { block: current.id, phase: "after", cadence: "training-v2" });
+          soft("training", "v3:" + current.id + ":after:" + slot.key, after, after + afterWindow, { block: current.id, phase: "after", cadence: "training-v3", occurrence: slot.key });
         }
       }
     }
@@ -159,9 +163,6 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
             { habit: habit.id, occurrence: slot.key, frequency: habit.cadence, cadence: "habit-v3" });
         }
       }
-    }
-    if (state.status === "pause" && Math.floor(Date.parse(here.date) / day) % 3 === 0) {
-      soft("checkin", here.date, due, expires, {});
     }
   }
   function marketingAnchor(id) {
@@ -207,7 +208,8 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       const info = profiles.profile(access.id);
       return { dueAt: quietUntil(now, info.zone, explicit ?? preferences(recipient)), text: "Если хотите, добавьте расписание тренировок в настройках курса.", reply_markup: link("Настроить тренировки", "training") };
     }
-    if (!enabled || outbox.suppressed(recipient)) return;
+    // Release 57 queued standalone calendar questions, unrelated to actual sessions.
+    if (kind === "checkin" || !enabled || outbox.suppressed(recipient)) return;
     const access = family.access(recipient);
     if (kind === "marketing") {
       if (!marketingEnabled) return;
@@ -219,7 +221,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
         : "Если курс пока не подошёл, можно поделиться причиной или задать вопрос нам. Напоминания отключаются в «Настройках».",
       reply_markup: link("Открыть настройки", "settings") };
     }
-    if (!["athlete", "shared"].includes(access?.role) || access.id !== data.enrollment_id) return;
+    if (!["training", "homework", "habit"].includes(kind) || !["athlete", "shared"].includes(access?.role) || access.id !== data.enrollment_id) return;
     const p = preferences(recipient);
     const info = profiles.profile(access.id);
     if (!p.enabled || (kind !== "homework" && info.version !== data.profile_version) || JSON.parse(p.disabled).includes(kind)) return;
@@ -231,7 +233,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       if (local(now, info.zone).date !== data.occurrence.slice(0, 10)) return;
     }
     if (kind === "homework" && (data.cadence !== "homework-v2" || homeworkHandled(access.id, data.block, job.key))) return;
-    if (kind === "training" && data.cadence !== "training-v2") return;
+    if (kind === "training" && data.cadence !== "training-v3") return;
     if (p.muted_until > now) return;
     const here = local(now, info.zone);
     const last = instant(here.date, 0, info.zone);
@@ -240,7 +242,17 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       last, recipient, week);
     const state = blocks.overview(recipient);
     if (data.block && (state.current !== data.block || state.status !== "active" || state.steps.find((step) => step.id === data.block).homework_status === "done")) return;
-    if (kind === "checkin" && state.status !== "pause") return;
+    if (kind === "training") {
+      const slot = trainingDates(access.id, info.zone, now).find(s => s.key === data.occurrence);
+      const step = state.steps.find(s => s.id === data.block);
+      if (!slot || step?.watched_at == null || step.watched_at > slot.start || info.updated_at > slot.start ||
+          !trainingPractice(catalogFor(access.id)[data.block])) return;
+      const after = slot.end != null;
+      if (data.phase !== (after ? "after" : "before") || (after && JSON.parse(p.disabled).includes("checkin"))) return;
+      const due = after ? slot.end + config.trainingAfterMinutes * minute : slot.start - config.trainingBeforeMinutes * minute;
+      if (now < due || now >= (after ? due + afterWindow : slot.start) ||
+          quietUntil(due, info.zone, p) !== due || quietUntil(now, info.zone, p) !== now) return;
+    }
     if (kind === "habit") {
       const tomorrow = instant(addDays(here.date, 1), 0, info.zone);
       if (store.one(`SELECT 1 FROM outbox WHERE recipient=? AND kind IN ('training','homework')
@@ -265,8 +277,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
     const text = kind === "training"
       ? data.phase === "before" ? "На ближайшей тренировке можно попробовать практику из текущего блока. Она доступна на главной." : "Как прошла тренировка? Если успел попробовать практику, можешь отметить это в задании."
       : kind === "habit" ? "Практика: " + currentHabits[habit.block_id].habit + ". Можно отметить её в разделе привычек."
-      : kind === "homework" ? "Как продвигается задание? Можно открыть его и выбрать посильный следующий шаг."
-        : "Как прошли последние тренировки? Можно вернуться к курсу или рассказать нам, если возникли сложности.";
+      : "Как продвигается задание? Можно открыть его и выбрать посильный следующий шаг.";
     const target = kind === "habit" ? "habits" : "course";
     return { dueAt: quietUntil(now, info.zone, p), text: (name ? name + ", " + text[0].toLowerCase() + text.slice(1) : text),
       reply_markup: link(kind === "habit" ? "Открыть привычки" : "На главную", target) };
@@ -383,7 +394,6 @@ export function previewNotifications() {
   return [
     { kind: 'training', text: 'На ближайшей тренировке можно попробовать практику из текущего блока.' },
     { kind: 'homework', text: 'Как продвигается задание? Можно открыть его и выбрать посильный следующий шаг.' },
-    { kind: 'checkin', text: 'Как прошли последние тренировки? Можно вернуться к курсу.' },
     { kind: 'habit', text: 'Можно уделить время практике из курса.' },
     { kind: 'block-open', text: 'Новый блок открыт.' },
     { kind: 'parent-block-open', text: 'Для спортсмена открыт новый блок.' },

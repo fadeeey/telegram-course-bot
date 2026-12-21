@@ -5,11 +5,14 @@ import { migrate } from './ui.mjs';
 
 const idPattern = /^\d{1,40}$/;
 const captured = new Set(['obtained', 'success', 'stuck', 'partially_refunded']);
+function logSlowOperation({ operation, durationMs, ok }) {
+  if (durationMs >= 1000) console.warn(JSON.stringify({ event: "learning_payment_latency", operation, durationMs, ok }));
+}
 const single = value => Array.isArray(value) ? value.length === 1 ? value[0] : undefined : value;
 const matches = (value, invoice) => value?.orderid === invoice.ref && value.clientid === invoice.client &&
   paymentAmount(value.pay_amount) === invoice.amount && (!value.currency || value.currency === invoice.currency);
 
-export function learningPaykeeper(store, { mode, client, secret, terminal, method = 'sbp', fiscalProfile, allowedOwner, additionalAllowedOwner }, { onPurchase = () => {}, onInvoice = () => {}, onReceipt = () => {}, canIssue } = {}) {
+export function learningPaykeeper(store, { mode, client, secret, terminal, method = 'sbp', fiscalProfile, allowedOwner, additionalAllowedOwner, onTiming = logSlowOperation }, { onPurchase = () => {}, onInvoice = () => {}, onReceipt = () => {}, canIssue } = {}) {
   if (!['sandbox', 'demo-preview', 'public-demo', 'paykeeper-live-test', 'paykeeper-live'].includes(mode) || !client) throw new Error('Требуется явная конфигурация PayKeeper.');
   if (fiscalProfile !== undefined && (!['sandbox', 'paykeeper-live-test', 'paykeeper-live'].includes(mode) || fiscalProfile !== 'service_full_no_vat')) throw new Error('Проверьте фискальный профиль PayKeeper.');
   const liveTest = mode === 'paykeeper-live-test';
@@ -51,6 +54,21 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
     ALTER TABLE learning_provider_invoices ADD COLUMN resolution_attempts INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE learning_provider_invoices ADD COLUMN resolution_started_at INTEGER;
   `);
+  // Only fixed operation names and durations leave this module, including on failure.
+  function timed(operation, work) {
+    const start = performance.now();
+    const record = ok => {
+      try { onTiming({ operation, durationMs: Math.round(performance.now() - start), ok }); }
+      catch { /* Diagnostics cannot change the payment outcome. */ }
+    };
+    try {
+      const result = work();
+      if (result?.then) return result.then(value => { record(true); return value; }, error => { record(false); throw error; });
+      record(true);
+      return result;
+    } catch (error) { record(false); throw error; }
+  }
+  const provider = (operation, ...args) => timed("provider." + operation, () => client[operation](...args));
   const invoiceFor = orderId => store.one('SELECT * FROM learning_provider_invoices WHERE order_id=?', orderId);
   const check = (invoice, paymentId, outcome, status = null, refund = null) => store.run(
     'INSERT INTO learning_provider_checks VALUES(?,?,?,?,?,?,?)', randomUUID(), invoice.ref, paymentId ?? null, outcome, status, refund, store.now());
@@ -58,7 +76,7 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
     try { const url = new URL(value); if (url.origin === origin.origin && !url.username && !url.password && !url.hash && (/^\/bill\/\d{1,40}$/.test(url.pathname) && (demo ? url.search === '?pstype=' + gateway : !url.search || (method && url.search === '?pstype=' + encodeURIComponent(method))))) return url.href; } catch {}
     throw new AppError(502, 'Некорректная ссылка счёта.');
   };
-  const saveInvoice = (invoice, id, url) => store.tx(() => {
+  const saveInvoice = (invoice, id, url) => timed("sqlite.saveInvoice", () => store.tx(() => {
     if (!idPattern.test(id ?? '')) throw new AppError(502, 'Некорректный номер счёта.');
     const current = invoiceFor(invoice.order_id);
     if (current.invoice && current.invoice !== id) throw new AppError(409, 'Конфликт счёта.');
@@ -67,7 +85,7 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
     store.run('UPDATE learning_provider_invoices SET invoice=?,url=?,issue_error=0 WHERE ref=?', id, validated, invoice.ref);
     onInvoice(invoice.owner_id, invoice.order_id);
     return invoiceFor(invoice.order_id);
-  });
+  }));
   function reserve(owner, orderId, role, contact) {
     return store.tx(() => {
       const order = store.one('SELECT * FROM orders WHERE id=? AND buyer_id=?', orderId, owner);
@@ -105,12 +123,12 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
     try {
       if (!claim.issue_attempted) {
         const contact = store.one('SELECT kind,value FROM learning_provider_contacts WHERE ref=?', claim.ref);
-        const result = await client.createInvoice({ ...claim, ...(contact && { [contact.kind]: contact.value }) });
+        const result = await provider("createInvoice", { ...claim, ...(contact && { [contact.kind]: contact.value }) });
         saveInvoice(claim, result.id, result.url);
         store.run('DELETE FROM learning_provider_contacts WHERE ref=?', ref);
       } else {
         store.run('DELETE FROM learning_provider_contacts WHERE ref=?', ref);
-        const found = await client.findInvoices(claim, store.now());
+        const found = await provider("findInvoices", claim, store.now());
         const candidates = Array.isArray(found) ? found.filter(item => matches(item, claim) && idPattern.test(item.id ?? '')) : [];
         if (candidates.length === 1) saveInvoice(claim, candidates[0].id, client.linkFor(candidates[0].id));
         else store.run('UPDATE learning_provider_invoices SET issue_error=1 WHERE ref=?', ref);
@@ -120,12 +138,12 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
   async function verify(invoice, paymentId, invoiceSnapshot) {
     if (!eligible(invoice)) throw new AppError(409, 'Платёж не соответствует ограничениям.');
     if (!idPattern.test(paymentId ?? '')) throw new AppError(409, 'Нет номера операции.');
-    const payment = single(await client.payment(paymentId));
+    const payment = single(await provider("payment", paymentId));
     const refund = paymentAmount(payment?.refund_amount);
     // For delayed confirmation, independently bind the provider payment to the issued invoice.
     let lateEvidence = false;
     if (store.now() >= invoice.expires_at) {
-      const snapshot = invoiceSnapshot ?? single(await client.invoice(invoice.invoice));
+      const snapshot = invoiceSnapshot ?? single(await provider("invoice", invoice.invoice));
       lateEvidence = matches(snapshot, invoice) && snapshot?.id === invoice.invoice &&
         snapshot.status === 'paid' && snapshot.paymentid === paymentId &&
         typeof client.timelyPayment === 'function' && client.timelyPayment(payment, invoice, snapshot) === true;
@@ -134,7 +152,7 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
       store.tx(() => check(invoice, paymentId, 'provider_mismatch', payment?.status ?? null, refund ?? null));
       throw new AppError(409, 'Платёж не совпадает со счётом.');
     }
-    return store.tx(() => {
+    return timed("sqlite.verify", () => store.tx(() => {
       const current = invoiceFor(invoice.order_id);
       const order = store.one('SELECT * FROM orders WHERE id=?', invoice.order_id);
       if (['paykeeper-live-test', 'paykeeper-live'].includes(mode) && payment.status === 'refunded' && refund < invoice.amount) {
@@ -170,12 +188,12 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
       store.run('UPDATE learning_provider_invoices SET payment_id=? WHERE ref=?', paymentId, invoice.ref);
       check(invoice, paymentId, 'paid', payment.status, refund);
       return true;
-    });
+    }));
   }
   async function refreshInvoice(owner, orderId) {
     const invoice = invoiceFor(orderId);
     if (!invoice || !eligible(invoice) || invoice.owner_id !== owner || !invoice.invoice) return;
-    const snapshot = single(await client.invoice(invoice.invoice));
+    const snapshot = single(await provider("invoice", invoice.invoice));
     if (!matches(snapshot, invoice) || snapshot?.id !== invoice.invoice) { store.tx(() => check(invoice, null, 'invoice_mismatch')); return false; }
     if (snapshot.status === 'expired' && (snapshot.paymentid === null || snapshot.paymentid === '') &&
         (snapshot.paid_datetime == null || snapshot.paid_datetime === '' || snapshot.paid_datetime === 'null') && store.now() >= invoice.expires_at) {
@@ -233,6 +251,26 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
         if (!item) break;
         await processIssue(item.ref);
       }
+      // Current customers should not wait behind historical lookups or receipt retries.
+      for (let i = 0; i < 3; i++) {
+        const invoice = store.tx(() => {
+          const now = store.now();
+          const row = store.one(`SELECT i.* FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id
+            WHERE i.invoice IS NOT NULL AND i.payment_id IS NULL AND i.next_check_at<=? AND i.expires_at>?
+              AND o.status='pending' AND o.expires_at>? AND o.buyer_id=i.owner_id AND o.amount=i.amount AND o.buyer_role=i.buyer_role
+            ${ownerFilter}
+            ORDER BY i.next_check_at, i.created_at LIMIT 1`, now, now, now, ...ownerParams);
+          if (row) store.run('UPDATE learning_provider_invoices SET next_check_at=? WHERE ref=?', now + (now - row.created_at < 10 * 60_000 ? 15_000 : 60_000), row.ref);
+          return row;
+        });
+        if (!invoice) break;
+        try {
+          await refresh(invoice.owner_id, invoice.order_id);
+        } catch { continue; }
+        // This pass just verified a captured payment. Do not query it again below.
+        store.run('UPDATE learning_provider_invoices SET next_paid_check_at=? WHERE ref=? AND payment_id IS NOT NULL AND next_paid_check_at=0',
+          store.now() + 5 * 60_000, invoice.ref);
+      }
       // Resolve old issued invoices and ambiguous POSTs with bounded, durable retries.
       // An ambiguous POST is searched by the original ref; it is never sent again.
       for (let i = 0; i < 3; i++) {
@@ -256,7 +294,7 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
         if (!eligible(item)) continue;
         try {
           if (!item.invoice) {
-            const found = await client.findInvoices(item, store.now());
+            const found = await provider("findInvoices", item, store.now());
             const candidates = Array.isArray(found) ? found.filter(value => matches(value, item) && idPattern.test(value.id ?? '')) : [];
             if (candidates.length !== 1) continue;
             saveInvoice(item, candidates[0].id, client.linkFor(candidates[0].id));
@@ -273,7 +311,7 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
         if (!item) break;
         if (!eligible(item)) continue;
         try {
-          const value = await client.receipt({ paymentId: item.payment_id, amount: item.amount, createdAt: item.created_at, now: store.now() });
+          const value = await provider("receipt", { paymentId: item.payment_id, amount: item.amount, createdAt: item.created_at, now: store.now() });
           if (!value) continue;
           const link = new URL(value);
           if (link.origin !== origin.origin || link.username || link.password || link.hash || !/^\/receipt\/[A-Za-z0-9_-]{1,128}\/$/.test(link.pathname) || !/^\?rc_id=\d{1,40}$/.test(link.search)) continue;
@@ -284,20 +322,6 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
             if (result.changes) onReceipt(item.owner_id, item.order_id);
           });
         } catch { /* Missing/unverified receipt remains independent of access. */ }
-      }
-      for (let i = 0; i < 3; i++) {
-        const invoice = store.tx(() => {
-          const now = store.now();
-          const row = store.one(`SELECT i.* FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id
-            WHERE i.invoice IS NOT NULL AND i.payment_id IS NULL AND i.next_check_at<=? AND i.expires_at>?
-              AND o.status='pending' AND o.expires_at>? AND o.buyer_id=i.owner_id AND o.amount=i.amount AND o.buyer_role=i.buyer_role
-            ${ownerFilter}
-            ORDER BY i.next_check_at, i.created_at LIMIT 1`, now, now, now, ...ownerParams);
-          if (row) store.run('UPDATE learning_provider_invoices SET next_check_at=? WHERE ref=?', now + (now - row.created_at < 10 * 60_000 ? 15_000 : 60_000), row.ref);
-          return row;
-        });
-        if (!invoice) break;
-        try { await refresh(invoice.owner_id, invoice.order_id); } catch { /* Retry after cooldown; continue other invoices. */ }
       }
       for (let i = 0; i < 2; i++) {
         const invoice = store.tx(() => {

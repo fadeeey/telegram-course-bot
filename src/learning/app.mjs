@@ -41,10 +41,12 @@ export function createLearningApplication(path, {
     } });
     const audience = createAudience(store, { family, authorize: support.authorized, enabled });
     const owner = createOwner(store, { ownerIds, grants, audience, username, support });
+    let wakeOutbox = () => {};
     const onPurchase = (id, member, firstPurchase) => {
       if (firstPurchase) family.initializeChoice(member);
       audience.cancelCampaign(id);
       outbox.enqueue({ key: `payment-open:${member.order_id}`, recipient: id, kind: "payment", data: { order_id: member.order_id } });
+      if (firstPurchase) setImmediate(() => wakeOutbox());
       if (firstPurchase && (["athlete", "shared"].includes(family.access(id)?.role) || member.buyer_role === "parent")) {
         const paidAt = store.one("SELECT paid_at FROM orders WHERE id=?", member.order_id).paid_at;
         outbox.enqueue({ key: `training-setup:${member.id}:${id}`, recipient: id, kind: "training-setup", dueAt: paidAt + 7 * day, expiresAt: paidAt + 8 * day, data: { enrollment_id: member.id } });
@@ -52,7 +54,10 @@ export function createLearningApplication(path, {
     };
     const betaLegal = createBetaLegalFlow(store, { legalDocuments, ownerIds, username, additionalTester });
     const payments = payment ? learningPaykeeper(store, payment, { onPurchase, canIssue: betaLegal?.canIssue ?? (additionalTester === undefined ? undefined : id => id !== additionalTester),
-      onInvoice: (id, orderId) => outbox.enqueue({ key: `payment-invoice:${orderId}`, recipient: id, kind: "payment-invoice", data: { order_id: orderId } }),
+      onInvoice: (id, orderId) => {
+        outbox.enqueue({ key: `payment-invoice:${orderId}`, recipient: id, kind: "payment-invoice", data: { order_id: orderId } });
+        setImmediate(() => wakeOutbox());
+      },
       onReceipt: (id, orderId) => outbox.enqueue({ key: `payment-receipt:${orderId}`, recipient: id, kind: "payment-receipt", data: { order_id: orderId } }),
     }) : undefined;
     const dialog = createLearningDialog(store, {
@@ -207,14 +212,17 @@ export function createLearningApplication(path, {
     }
 
     function startWorker(call, interval = 15_000) {
-      let running, paymentRunning, stopped = false, paymentWake = false;
+      let running, paymentRunning, stopped = false, paymentWake = false, deliveryWake = false;
       const tick = () => {
         if (stopped || running) return;
         running = Promise.resolve().then(async () => {
           store.expire(); outbox.purgeUpdates(); reminders.plan();
           await outbox.tick(call, prepareNotice);
         }).catch(() => console.warn("Не удалось обработать очередь курса."))
-          .finally(() => { running = undefined; });
+          .finally(() => {
+            running = undefined;
+            if (deliveryWake) { deliveryWake = false; tick(); }
+          });
       };
       const paymentTick = () => {
         if (stopped || !payments) return;
@@ -224,10 +232,13 @@ export function createLearningApplication(path, {
           .catch(() => console.warn("Не удалось проверить счета курса."))
           .finally(() => { paymentRunning = undefined; if (!stopped) { tick(); if (paymentWake) paymentTick(); } });
       };
+      // Give a manual check the first chance to edit its invoice, then drain the
+      // same durable queue without waiting for the rest of reconciliation.
+      wakeOutbox = () => { if (running) deliveryWake = true; else tick(); };
       wakePayment = paymentTick;
       const timer = setInterval(() => { tick(); paymentTick(); }, interval).unref();
       tick(); paymentTick();
-      return async () => { stopped = true; wakePayment = () => {}; clearInterval(timer); await Promise.all([running, paymentRunning]); };
+      return async () => { stopped = true; wakePayment = wakeOutbox = () => {}; clearInterval(timer); await Promise.all([running, paymentRunning]); };
     }
     return { handle, payments, startWorker, prepareNotice, isInvoiceNotice, isPaymentCheck, checkPayment, store, family, grants, profiles, blocks, outbox, reminders, support, audience, close: store.close };
   } catch (error) {

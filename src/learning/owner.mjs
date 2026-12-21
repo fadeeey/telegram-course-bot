@@ -16,7 +16,7 @@ export function createOwner(store, { ownerIds = new Set(), grants, audience, use
       'grant-open':['Открыть курс'], payment:['Открыть курс','📅 Настроить тренировки','✨ Как получить максимум'],
       'payment-invoice':['Перейти к оплате','Проверить оплату','Назад'], 'payment-receipt':['Открыть чек'],
       reply:['Открыть обращение'], 'training-setup':['Настроить тренировки'], marketing:['Открыть настройки'],
-      training:['На главную'], 'training-after':['На главную'], homework:['На главную'], checkin:['На главную'],
+      training:['На главную'], 'training-after':['На главную'], homework:['На главную'],
       habit:['Открыть привычки'], 'block-open':['Открыть блок'], 'parent-progress':['Открыть прогресс'], 'parent-report':['Открыть прогресс'],
     };
     return [
