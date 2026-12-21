@@ -31,7 +31,7 @@ export function createLearningApplication(path, {
     const outbox = createOutbox(store, { authorizeReconciliation: id => support?.authorized(id, "orders") === true, excludedRecipient, allowedRecipients: liveTesterIds });
     const family = createFamily(store, { username, remindersEnabled, authorizeRepair: (id) => support?.authorized(id, "orders") });
     const grants = createGrants(store, { family, outbox, authorize: id => ownerIds.has(id) });
-    const betaLegal = createBetaLegalFlow(store, { legalDocuments, ownerIds, username, additionalTester, family, rulesText });
+    const betaLegal = createBetaLegalFlow(store, { legalDocuments, ownerIds, username, additionalTester, family, rulesText, outbox, wake: () => wakeOutbox() });
     const profiles = createProfiles(store, family.access, betaLegal?.personal);
     const blocks = createBlocks(store, { access: family.access, media, remindersEnabled, profile: profiles.profile, enqueue: outbox.enqueue });
     const reminders = createReminders(store, { family, profiles, blocks, outbox, enabled: remindersEnabled, marketingEnabled: enabled, username });
@@ -177,6 +177,7 @@ export function createLearningApplication(path, {
 
     function prepareNotice(job) {
             if (!allowed(job.recipient)) return;
+            if (job.kind === "family-review") return betaLegal?.reviews.prepare(job);
             if (job.kind === "payment-receipt") {
               const receipt = store.one("SELECT i.receipt_url FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id WHERE i.order_id=? AND i.owner_id=? AND i.receipt_url IS NOT NULL AND o.status='paid'", job.data.order_id, job.recipient);
               if (!receipt) return;
@@ -236,7 +237,7 @@ export function createLearningApplication(path, {
       tick(); paymentTick();
       return async () => { stopped = true; wakePayment = wakeOutbox = () => {}; clearInterval(timer); await Promise.all([running, paymentRunning]); };
     }
-    return { handle, payments, startWorker, prepareNotice, isInvoiceNotice, isPaymentCheck, checkPayment, store, family, grants, profiles, blocks, outbox, reminders, support, audience, close: store.close };
+    return { handle, payments, startWorker, prepareNotice, isFamilyNotice: betaLegal?.reviews.isNotice, isInvoiceNotice, isPaymentCheck, checkPayment, store, family, grants, profiles, blocks, outbox, reminders, support, audience, close: store.close };
   } catch (error) {
     store.close();
     throw error;

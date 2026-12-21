@@ -1,3 +1,4 @@
+import { createBetaFamily } from './beta-family.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
@@ -116,7 +117,7 @@ export function legalScreen(bundle, action) {
   };
 }
 
-export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username, additionalTester, family, rulesText }) {
+export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username, additionalTester, family, rulesText, outbox, wake }) {
   if (legalDocuments?.draft !== true || username?.toLowerCase() !== betaBot.toLowerCase()) return;
   migrate(store, 'legal-beta-2', `
     CREATE TABLE learning_beta_assent (
@@ -155,7 +156,7 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
     privacy: digest(['privacy', bundle.documents.privacy]),
     profile: digest(['profile', section(bundle, 1)]),
     rules: digest(['rules', rulesText]),
-    family: digest(['family', section(bundle, 2)]),
+    family: digest(['family-review-v1', section(bundle, 2)]),
     offer: digest(['offer', bundle.versions?.offer, bundle.documents.offer]),
   });
   const choice = (id, purpose, rev, scope = '') => store.one(
@@ -165,12 +166,19 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
   const scopeOf = o => [o.id,o.buyer_role,o.amount,o.snapshot].join(':');
   const invitationLabel = id => 'Приглашение № ' + digest(['invitation',id]).slice(0,8).toUpperCase();
   const familyScope = (invite,guest) => [invite.id,invite.buyer_id,guest,invite.role].join(':');
-  function mayIdentify(guest,invite) {
-    const bundle=legalDocuments();
-    if (!eligible(guest) || bundle?.status !== 'draft') return false;
-    const rev = revisions(bundle);
-    return ready(guest,rev) && choice(guest,'family',rev,familyScope(invite,guest)) === 1;
-  }
+  const reviews=createBetaFamily(store,{family,outbox,wake,label:invitationLabel,
+    check(invite,guest,revision) {
+      const bundle=legalDocuments();
+      if (!eligible(guest) || !eligible(invite.buyer_id) || bundle?.status !== 'draft') return;
+      const rev=revisions(bundle);
+      if ((revision && revision !== rev.family) || !ready(guest,rev) || choice(invite.buyer_id,'privacy',rev)!==1 ||
+          choice(guest,'family',rev,familyScope(invite,guest)) !== 1) return;
+      return rev.family;
+    },
+    accept(invite,guest,revision) {
+      store.run("INSERT OR REPLACE INTO beta_choices VALUES(?,'family',?,?,1,?)",invite.buyer_id,familyScope(invite,guest),revision,store.now());
+    },
+  });
   function canIssue(id) {
     const bundle = legalDocuments(), order = store.pendingOrder(id);
     if (!eligible(id) || bundle?.status !== 'draft' || !order) return false;
@@ -182,10 +190,10 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
     const bundle = legalDocuments();
     return bundle?.status === 'draft' && choice(id,'profile',revisions(bundle)) === 1;
   }
-  function route(id, action, input, context, verifiedCode = false) {
+  function route(id, action, input, context) {
     if (action.startsWith('telegram:')) return;
     if (!eligible(id)) {
-      if (action === 'child-start' || /^family-(reissue|confirm):/.test(action)) return screen('Приглашение недоступно для этого аккаунта.',[button('На главную','start')]);
+      if (action === 'child-start' || action.startsWith('beta-family:') || /^family-(reissue|confirm|code|withdraw):/.test(action)) return screen('Приглашение недоступно для этого аккаунта.',[button('На главную','start')]);
       return;
     }
     const unavailable = () => screen('Документы сейчас недоступны.', [button('На главную', 'start')]);
@@ -196,7 +204,13 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
     const entering = action === 'start' || action === 'demo' || action === 'demo:about' || !store.account(id);
     const profile = ['account-name','profile:name','profile:preferred'].includes(action) ||
       ['account-name','onboarding-name','profile:name','profile:preferred'].includes(form?.kind);
-    const joining = action === 'child-start' || action.startsWith('family-reissue:') || action.startsWith('family-confirm:');
+    if (action.startsWith('beta-family:')) return context.user?.id===id ? reviews.act(id,action,context.messageId) : unavailable();
+    if (form?.kind==='family-code') {
+      store.run("DELETE FROM learning_forms WHERE account_id=? AND kind='family-code'",id);
+      return reviews.unavailable();
+    }
+    const joining = action === 'child-start' || /^family-(new|recover|choose:invite|reissue|confirm|code|withdraw|revoke)/.test(action);
+    if (joining && context.user?.id !== id) return unavailable();
     if (!material && !entering && !joining && !profile && !orderAction.test(action) && form?.kind !== 'payment-contact') return;
     const bundle = legalDocuments();
     if (bundle?.status !== 'draft') return unavailable();
@@ -221,7 +235,7 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
 
     const rev = revisions(bundle);
     const stale = () => screen('Подтверждение устарело. Откройте актуальный экран.', [button('На главную','start')]);
-    const expired = () => screen('Приглашение или код недействительны. Попросите обновить их.', [button('На главную','start')]);
+    const expired = reviews.unavailable;
     if (action === 'start' || action === 'child-start') store.run('DELETE FROM beta_steps WHERE account_id=?',id);
     const mark = /^legal-beta:(confirm|decline):([a-f0-9]{24})$/.exec(action);
     let step;
@@ -237,31 +251,17 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
       action = 'provider-' + payment.role + ':' + payment.orderId;
     } else if (form && profile) action = form.kind.startsWith('profile:') ? 'profile:name' : 'account-name';
 
-    let invitation, guest, order, scope = '';
-    const isGuest = action === 'child-start' || action.startsWith('family-reissue:');
-    const isBuyer = action.startsWith('family-confirm:');
-    if (isBuyer && !step && !verifiedCode) return stale();
-    if (isGuest || isBuyer) {
-      if (action === 'child-start') {
-        invitation = step ? family.invitationById(input) : family.invitationByToken(input);
-        if (!invitation) return expired();
-        input = invitation.id;
-        guest = id;
-      } else {
-        const [,rid,version] = action.split(':');
-        const request = store.one('SELECT * FROM family_requests WHERE id=?',rid);
-        if (!request || request.status !== 'pending' || (isGuest && request.account_id !== id)) return expired();
-        invitation = family.invitationById(request.invite_id);
-        guest = request.account_id;
-        if (isBuyer && (invitation?.buyer_id !== id || request.version !== Number(version) ||
-            request.verified_version !== request.version || request.expires_at <= store.now())) return expired();
-      }
-      if (!invitation || guest === invitation.buyer_id) return expired();
-      if (family.access(guest)?.id === invitation.enrollment_id && family.access(guest)?.role === invitation.role)
+    let invitation, order, scope = '';
+    if (/^family-(code|confirm|reissue|revoke)/.test(action)) return stale();
+    if (action==='child-start') {
+      if (context.user?.id !== id) return unavailable();
+      invitation = step ? family.invitationById(input) : family.invitationByToken(input);
+      if (!invitation || id===invitation.buyer_id || !eligible(invitation.buyer_id)) return expired();
+      input=invitation.id;
+      if (family.access(id)?.id===invitation.enrollment_id && family.access(id)?.role===invitation.role)
         return screen('Курс уже подключён.',[button('🏠 На главную','course')]);
-      if (!family.invitationAvailable(invitation,guest)) return expired();
-      scope = familyScope(invitation,guest);
-      if (isBuyer && (!eligible(guest) || !ready(guest,rev) || !choice(guest,'family',rev,scope))) return expired();
+      if (!family.invitationAvailable(invitation,id)) return expired();
+      scope=familyScope(invitation,id);
     }
     const match = orderAction.exec(action);
     if (match) {
@@ -309,23 +309,10 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
         text = rulesText;
         confirm = 'Принимаю правила курса';
       } else if (purpose === 'family') {
-        const role = invitation.role === 'parent' ? 'родитель' : 'спортсмен';
-        const buyerRole = invitation.role === 'parent' ? 'спортсмен' : 'родитель';
-        let recipient;
-        if (isBuyer) {
-          const rid = action.split(':')[1];
-          const name = store.one('SELECT name FROM beta_guest_names WHERE request_id=?',rid)?.name || 'Имя не указано';
-          store.run('DELETE FROM beta_guest_names WHERE request_id=?',rid);
-          recipient = 'Проверьте аккаунт «' + name + '» (Telegram ID: ' + guest + '). Роль: ' + role + '.\n\nЭтот участник';
-        } else {
-          recipient = 'Роль покупателя: ' + buyerRole + '. Сверьте номер приглашения с покупателем.\n\nПокупатель';
-        }
-        text = 'Семейный доступ\n' + invitationLabel(invitation.id) + '\n\n' + recipient +
-          ' увидит общий профиль и прогресс, включая ранее пройденные материалы, статусы заданий, отметки о привычках, даты и время этих действий. Переписка с поддержкой и платёжные контакты останутся закрытыми.' +
-          (isBuyer ? '' : '\n\nПередайте код лично только выбранному покупателю. После ввода кода он увидит ваше имя и Telegram ID для проверки.') + '\n\nСм. раздел 2 документа «Отдельные согласия». Код не подтверждает полномочия представителя.';
-        links = {consent:'Отдельные согласия'};
-        confirm = isBuyer ? 'Разрешаю доступ и подтверждаю связь' : 'Разрешаю семейный доступ';
-        decline = 'Не подключать';
+        text = reviews.prompt(invitation);
+        links = {consent:'Подробнее'};
+        confirm = 'Принять приглашение';
+        decline = 'Отклонить';
       } else {
         text = 'Условия участия\n\nЗаказ на курс · ' + (order.buyer_role === 'parent' ? 'родитель' : 'спортсмен') +
           ' · ' + money(order.amount) + '\n\nОзнакомьтесь с договором-офертой и подтвердите условия. ' +
@@ -342,5 +329,5 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
     if (step) return {resume:{action,input}};
   }
   const rulesAccepted = id => eligible(id) && choice(id,'rules',{rules:digest(['rules',rulesText])}) === 1;
-  return {route,canIssue,personal,eligible,rulesAccepted,mayIdentify,invitationLabel};
+  return {route,canIssue,personal,eligible,rulesAccepted,reviews,invitationLabel};
 }

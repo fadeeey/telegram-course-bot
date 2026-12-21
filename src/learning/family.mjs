@@ -102,14 +102,13 @@ export function createFamily(store, { username = '', remindersEnabled = false, a
     const rid=randomUUID();run('INSERT INTO family_requests(id,invite_id,account_id,code_hash,expires_at,version,status) VALUES(?,?,?,?,?,?,?)',rid,invite.id,id,'',now(),0,'pending');return {...issue({id:rid},invite),role:invite.role};
   });}
   function reissue(id,requestId){return tx(()=>{const r=one('SELECT * FROM family_requests WHERE id=?',requestId);requireThat(r?.account_id===id && r.status==='pending','Код может обновить только автор заявки.');const {invite}=liveInvite(r.invite_id);requireThat(available(id),'Аккаунт уже связан с покупкой.');const result=issue(r,invite);traceRequest(r.id,'reissue',id);return result;});}
-  function verify(id,inviteId,code,legal){return tx(()=>{
+  function verify(id,inviteId,code){return tx(()=>{
     const {invite,e}=liveInvite(inviteId);requireThat(e.buyer_id===id,'Только покупатель может проверить код.');
     const pending=all("SELECT * FROM family_requests WHERE invite_id=? AND status='pending'",invite.id);
     const matches=r=>r.code_hash.length===64 && timingSafeEqual(Buffer.from(r.code_hash),Buffer.from(hmac(`${r.id}:${code}`)));
     const candidate=pending.find(r=>r.expires_at>now() && matches(r));
     if(!candidate && pending.some(r=>r.expires_at<=now() && matches(r)))return {expired:true};
     if(!candidate){run('UPDATE family_invites SET attempts=attempts+1 WHERE id=?',invite.id);return {invalid:true};}
-    if (legal && !legal.mayIdentify(candidate.account_id,invitationById(inviteId))) return {expired:true};
     run('UPDATE family_requests SET verified_version=? WHERE id=?',candidate.version,candidate.id);
     run('UPDATE family_requests SET code_hash=? WHERE id=?','',candidate.id);traceRequest(candidate.id,'verify',id);
     return {...candidate,role:invite.role,name:store.account(candidate.account_id)?.name??''};
@@ -119,13 +118,23 @@ export function createFamily(store, { username = '', remindersEnabled = false, a
     const inv=one('SELECT * FROM family_invites WHERE id=?',r.invite_id);const e=one('SELECT * FROM enrollments WHERE id=?',inv.enrollment_id);requireThat(e.buyer_id===id,'Подтверждать может только покупатель.');
     if(r.status==='accepted'){requireThat(r.version===Number(version) && r.verified_version===r.version && access(r.account_id)?.id===e.id,'Доступ отозван.');return access(r.account_id);}
     liveInvite(inv.id);requireThat(r.status==='pending' && r.version===Number(version) && r.verified_version===r.version && r.expires_at>now(),'Код изменился или истёк. Введите актуальный код.');requireThat(available(r.account_id),'Аккаунт уже связан с покупкой.');
+    return connectRequest(id,r);
+  });}
+  function closeRequest(r,actor) {
+    change(requestMachine,'family_requests',r,'closed',actor);
+    run('DELETE FROM beta_guest_names WHERE request_id=?',r.id);
+  }
+  // Internal only. Called synchronously after a verified code or a scoped buyer decision.
+  function connectRequest(id,r) {
+    const {invite:inv,e}=liveInvite(r.invite_id);
+    requireThat(e.buyer_id===id && r.status==='pending' && r.expires_at>now() && available(r.account_id),'Заявка больше недоступна.');
     run('INSERT INTO family_links(enrollment_id,account_id,reviewed,active,role) VALUES(?,?,0,1,?)',e.id,r.account_id,inv.role);
     if(self(e)) run('UPDATE enrollments SET parent_id=? WHERE id=?',r.account_id,e.id);
     else run('UPDATE enrollments SET athlete_id=? WHERE id=?',r.account_id,e.id);
     if(inv.role==='athlete') run("UPDATE accounts SET audience='athlete',marketing=0 WHERE id=?", r.account_id);
     moveRequests(e.id,r.id,id);
     moveInvites(e.id,'closed',id);store.event('family_connected',id,{enrollment_id:e.id});run('INSERT OR IGNORE INTO learning_receipts VALUES(?,?,?,?,?)',`family:${r.id}`,r.account_id,'family',e.id,now());return access(r.account_id);
-  });}
+  }
   function repair(enrollmentId,{actorId,restoreShared=false}={}){return tx(()=>{
     requireThat(authorizeRepair(actorId)===true,'Недостаточно прав для исправления привязки.');const e=one('SELECT * FROM enrollments WHERE id=?',enrollmentId);requireThat(e,'Участник не найден.');
     run('DELETE FROM family_links WHERE enrollment_id=?',e.id);if(self(e)) run('UPDATE enrollments SET parent_id=NULL WHERE id=?',e.id);
@@ -152,30 +161,25 @@ export function createFamily(store, { username = '', remindersEnabled = false, a
   function handle({id,action,input,form,begin,clear,betaLegal,context}){
     const current=access(id);
     const tested = betaLegal?.eligible(id);
+    const revoke = inviteId => button('Отозвать ссылку','family-withdraw:'+inviteId,'danger');
     const label = inviteId => tested ? betaLegal.invitationLabel(inviteId) + '\n\n' : '';
     if (['start','course'].includes(action) && current?.buyer_id===id && current.buyer_role==='parent' && one("SELECT 1 FROM family_choices WHERE enrollment_id=? AND mode='choose'",current.id)) return screen('Выберите, как проходить курс. Если пригласите спортсмена позже, он продолжит с сохранённого общего прогресса. При приглашении вам доступны все шесть блоков для чтения.'+(remindersEnabled?'\n\nУчебные уведомления включены по умолчанию. Их можно настроить или выключить в настройках.':''),[button('📱 Вместе на этом телефоне','family-choose:shared')],[button('👤 Пригласить спортсмена','family-choose:invite')]);
-    if(action==='family'||action==='family:purchase'){if(form?.kind==='family-code')clear();const back=action==='family:purchase'?'purchase-complete':'settings';const member=access(id);if(member?.role==='parent' && member.buyer_id!==id)return screen('Вы подключены как родитель. Вам доступны библиотека курса и общий прогресс спортсмена.',[button('Назад',back),menu]);const a=buyer(id);if(slot(a))return screen(self(a)?'Родитель подключён. Ему доступен просмотр вашего курса и прогресса.':'Спортсмен подключён. Его профиль и прогресс общие для этой покупки.',[button('Назад',back),menu]);const invite=one("SELECT id FROM family_invites WHERE enrollment_id=? AND status='open' AND expires_at>? AND attempts<5",a.id,now());return screen(self(a)?'Ваш курс. Можно подключить одного родителя для просмотра.':'Выберите участие на общем аккаунте или приглашение спортсмена.',invite&&[button('Ввести код','family-code:'+invite.id),button('Отозвать ссылку','family-revoke','danger')],[button(self(a)?'👨‍👩‍👧 Пригласить родителя':'👤 Пригласить спортсмена',action==='family:purchase'?'family-new:purchase':'family-new')],!self(a)&&[button('📱 Вместе на этом телефоне','family-choose:shared')],[button('Назад',back)],[menu]);}
+    if(action==='family'||action==='family:purchase'){if(form?.kind==='family-code')clear();const back=action==='family:purchase'?'purchase-complete':'settings';const member=access(id);if(member?.role==='parent' && member.buyer_id!==id)return screen('Вы подключены как родитель. Вам доступны библиотека курса и общий прогресс спортсмена.',[button('Назад',back),menu]);const a=buyer(id);if(slot(a))return screen(self(a)?'Родитель подключён. Ему доступен просмотр вашего курса и прогресса.':'Спортсмен подключён. Его профиль и прогресс общие для этой покупки.',[button('Назад',back),menu]);const invite=one("SELECT id FROM family_invites WHERE enrollment_id=? AND status='open' AND expires_at>? AND attempts<5",a.id,now());return screen(self(a)?'Ваш курс. Можно подключить одного родителя для просмотра.':'Выберите участие на общем аккаунте или приглашение спортсмена.',invite&&(tested ? [revoke(invite.id)] : [button('Ввести код','family-code:'+invite.id),button('Отозвать ссылку','family-revoke','danger')]),[button(self(a)?'👨‍👩‍👧 Пригласить родителя':'👤 Пригласить спортсмена',action==='family:purchase'?'family-new:purchase':'family-new')],!self(a)&&[button('📱 Вместе на этом телефоне','family-choose:shared')],[button('Назад',back)],[menu]);}
     if(action==='family-choose:shared'){choose(id,'shared');return screen('Можно проходить курс вместе на этом телефоне. Если позже подключите спортсмена, он продолжит с сохранённого общего прогресса.',[button('▶️ Открыть курс','course')],[button('👨‍👩‍👧 Семейный доступ','family')]);}
-    if(action==='family-choose:invite'){choose(id,'invite');const inv=createInvite(id);return screen(label(inv.id) + `Вы можете читать все шесть блоков. Спортсмен продолжит с уже сохранённого общего прогресса. Отправьте ему ссылку, она действует один час:\n${inv.url}`,[button('🔢 Ввести код',`family-code:${inv.id}`)],[button('📚 Открыть библиотеку','course')],[menu]);}
-    if(action==='family-revoke'){const a=buyer(id);moveInvites(a.id,'revoked',id,true);return screen('Ссылка отозвана.',[button('Семейный доступ','family'),course]);}
-    if(action==='family-new' || action==='family-new:purchase' || action.startsWith('family-recover:')){const inv=createInvite(id,action.startsWith('family-new')?undefined:action.slice(15));return screen(label(inv.id) + `Отправьте участнику семьи ссылку. Она действует один час.\n${inv.url}`,[button('Ввести код',`family-code:${inv.id}`)],[button('Назад',action==='family-new:purchase'?'family:purchase':'family')],[menu]);}
-    const rememberIdentity = requestId => {
-      if (!tested) return;
-      run("DELETE FROM beta_guest_names WHERE request_id IN (SELECT id FROM family_requests WHERE expires_at<=?)",now());
-      const name = [context.user?.first_name,context.user?.last_name].filter(Boolean).join(' ')
-        .replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g,' ').slice(0,160);
-      if (name) run('INSERT OR REPLACE INTO beta_guest_names VALUES(?,?)',requestId,name);
-    };
+    if(action==='family-choose:invite'){choose(id,'invite');const inv=createInvite(id);return screen(label(inv.id) + `Вы можете читать все шесть блоков. Спортсмен продолжит с уже сохранённого общего прогресса. Отправьте ему ссылку, она действует один час:\n${inv.url}`,[tested ? revoke(inv.id) : button('🔢 Ввести код',`family-code:${inv.id}`)],[button('📚 Открыть библиотеку','course')],[menu]);}
+    if(action==='family-revoke' || (tested && action.startsWith('family-withdraw:'))){
+      const a=buyer(id);
+      if (tested) requireThat(one("SELECT 1 FROM family_invites WHERE id=? AND enrollment_id=? AND status='open'",action.split(':')[1],a.id),'Приглашение больше недоступно.');
+      moveInvites(a.id,'revoked',id,true);return screen('Ссылка отозвана.',[button('Семейный доступ','family'),course]);}
+    if(action==='family-new' || action==='family-new:purchase' || action.startsWith('family-recover:')){const inv=createInvite(id,action.startsWith('family-new')?undefined:action.slice(15));return screen(label(inv.id) + `Отправьте участнику семьи ссылку. Она действует один час.\n${inv.url}`,[tested ? revoke(inv.id) : button('Ввести код',`family-code:${inv.id}`)],[button('Назад',action==='family-new:purchase'?'family:purchase':'family')],[menu]);}
     if (action === 'child-start') {
-      const invite = !tested && invitationByToken(input);
+      if (tested) return betaLegal.reviews.submit(id,input.inviteId,context);
+      const invite = invitationByToken(input);
       if (invite?.status === 'open' && invite.expires_at <= now()) return expiredRecipientScreen();
       const r = request(id,input);
       if (r.accepted) return screen('Курс уже подключён.',[course]);
-      rememberIdentity(r.id);
       const role = r.role === 'parent' ? 'родителя' : 'спортсмена';
-      const text = !r.code ? 'Заявка уже открыта. Если код потерян, обновите его.' : tested
-        ? `Передайте только покупателю код: ${r.code}. Он действует до 10 минут, пока действительна ссылка.`
-        : `Передайте покупателю код: ${r.code}. Он действует 10 минут.`;
+      const text = !r.code ? 'Заявка уже открыта. Если код потерян, обновите его.' : `Передайте покупателю код: ${r.code}. Он действует 10 минут.`;
       return screen(`Приглашение для ${role}.\n` + text,[button('Получить новый код','family-reissue:' + r.id)],[menu]);
     }
     if (action.startsWith('family-reissue:')) {
@@ -183,18 +187,15 @@ export function createFamily(store, { username = '', remindersEnabled = false, a
       const inv=req && invitationById(req.invite_id);
       if (req?.account_id===id && req.status==='pending' && inv?.status==='open' && inv.expires_at<=now()) return expiredRecipientScreen();
       const r=reissue(id,action.slice(15));
-      rememberIdentity(r.id);
-      return screen(tested ? `Новый код: ${r.code}. Передайте его только покупателю. Код действует до 10 минут, пока действительна ссылка.`
-        : `Новый код: ${r.code}. Передай покупателю.`,[button('Получить новый код','family-reissue:'+r.id)],[menu]);
+      return screen(`Новый код: ${r.code}. Передай покупателю.`,[button('Получить новый код','family-reissue:'+r.id)],[menu]);
     }
     if(action.startsWith('family-code:')){const recovery=expiredOwnerScreen(id,action.slice(12));if(recovery)return recovery;const {e,invite}=liveInvite(action.slice(12));requireThat(e.buyer_id===id,'Код вводит покупатель.');begin('family-code',{inviteId:action.slice(12)});return screen(label(invite.id) + 'Введите шестизначный код участника семьи.',[button('Назад','family')]);}
-    if(action==='input' && form?.kind==='family-code'){const recovery=expiredOwnerScreen(id,form.inviteId);if(recovery){clear();return recovery;}const r=verify(id,form.inviteId,input,betaLegal);if(r.expired)return screen('Код истёк. Попросите обновить код на аккаунте участника.',[button('Назад','family')]);if(r.invalid)return screen('Неверный код. Проверьте его у участника семьи.',[button('Назад','family')]);clear();
+    if(action==='input' && form?.kind==='family-code'){const recovery=expiredOwnerScreen(id,form.inviteId);if(recovery){clear();return recovery;}const r=verify(id,form.inviteId,input);if(r.expired)return screen('Код истёк. Попросите обновить код на аккаунте участника.',[button('Назад','family')]);if(r.invalid)return screen('Неверный код. Проверьте его у участника семьи.',[button('Назад','family')]);clear();
       const confirmation = `family-confirm:${r.id}:${r.version}`;
-      if (tested) return betaLegal.route(id,confirmation,undefined,context,true);
       return screen(`Подключить аккаунт «${r.name}» (Telegram ID: ${r.account_id})? Роль: ${r.role==='parent'?'родитель':'спортсмен'}.`,[button('Подтвердить',confirmation)],[menu]);
     }
     if(action.startsWith('family-confirm:')){const [,rid,v]=action.split(':');const a=confirm(id,rid,v);return screen(a.role==='parent'?'Родитель подключён. Ему доступен просмотр курса и прогресса.':'Спортсмен подключён. Ему доступны общий профиль и сохранённый прогресс, вам — библиотека всех шести блоков.'+(remindersEnabled?' Учебные уведомления включены по умолчанию; их можно настроить или выключить в настройках.':''),[menu]);}
     if(action==='family-reviewed'){review(id);return screen('Профиль проверен.',[menu]);}
   }
-  return {handle,access,invitationById,invitationByToken,invitationAvailable,activeEnrollment,initializeChoice,choose,revokeGrantLinks,hasInviteHistory,createInvite,request,reissue,verify,confirm,repair,review};
+  return {handle,access,connectRequest,closeRequest,invitationById,invitationByToken,invitationAvailable,activeEnrollment,initializeChoice,choose,revokeGrantLinks,hasInviteHistory,createInvite,request,reissue,verify,confirm,repair,review};
 }
