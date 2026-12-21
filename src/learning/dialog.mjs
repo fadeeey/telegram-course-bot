@@ -330,7 +330,7 @@ export function createLearningDialog(store, {
           if (!personal) return { ...base(args), text: introduction };
           store.run("INSERT INTO learning_address(account_id,completed) VALUES(?,0)", id);
           begin("onboarding-name");
-          return { text: welcome, persistent: true };
+          return { text: betaLegal?.eligible(id) ? introduction + "\n\n👋 Напиши имя или отправь /skip." : welcome, persistent: true };
         }
         if (action === "account-name") {
           begin("account-name");

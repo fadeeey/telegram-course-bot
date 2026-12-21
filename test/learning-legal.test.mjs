@@ -26,16 +26,12 @@ function setup(t, environment, username = 'MyCourseTestRoomBot', options = {}) {
   return { app, temp, put, handle, load };
 }
 
-const consentText = 'Персональные данные\n\nОзнакомьтесь с политикой обработки персональных данных.';
-const offerText = /^Условия участия/;
+const consentText = 'Персональные данные\n\nОзнакомьтесь с политикой обработки персональных данных и отдельным согласием на обработку персональных данных.';
+const offerText = /^Условия участия\n\nПеред (?:оплатой|бесплатной активацией) ознакомьтесь с договором-офертой и подтвердите принятие его условий\.$/;
 const confirm = view => buttons(view)[0].callback_data;
 const history = app => app.store.all('SELECT * FROM beta_choices ORDER BY decided_at,rowid');
 function register(handle, view) {
-  const profile = handle(confirm(view));
-  assert.match(profile.text,/Персонализация профиля/);
-  const rules = handle(confirm(profile));
-  assert.match(rules.text,/Как проходить курс/);
-  return handle(confirm(rules));
+  return handle(confirm(view));
 }
 
 test('staging registration prompts before observing an account and never imports old mock flags', t => {
@@ -45,10 +41,11 @@ test('staging registration prompts before observing an account and never imports
   app.store.db.exec(`CREATE TABLE learning_legal_beta(owner_id INTEGER, revision TEXT, flags INTEGER, continued INTEGER);
     INSERT INTO learning_legal_beta VALUES (42,'old',7,1);`);
   const view = handle('start');
-  assert.equal(view.text, consentText);
-  assert.deepEqual(buttons(view).map(b => b.text), ['Ознакомился с политикой']);
+  assert.ok(view.text.startsWith(consentText));
+  assert.match(view.text,/Как тебя зовут/);
+  assert.deepEqual(buttons(view).map(b => b.text), ['Разрешаю и укажу имя','Пропустить']);
   assert.deepEqual(view.entities.map(entity => view.text.slice(entity.offset, entity.offset + entity.length)), [
-    'политикой обработки персональных данных',
+    'политикой обработки персональных данных','отдельным согласием на обработку персональных данных',
   ]);
   assert.deepEqual(view.link_preview_options, { is_disabled: true });
   assert.equal(app.store.account(42), undefined);
@@ -56,12 +53,61 @@ test('staging registration prompts before observing an account and never imports
   const welcome = register(handle,view);
   assert.match(welcome.text, /Психология в горных лыжах/);
   assert.ok(app.store.account(42));
-  assert.deepEqual(history(app).map(row => row.purpose), ['privacy','profile','rules']);
+  assert.deepEqual(history(app).map(row => row.purpose), ['profile','privacy']);
   assert.ok(Number.isInteger(history(app)[0].decided_at));
   assert.match(history(app)[0].revision, /^[a-f0-9]{64}$/);
   assert.notEqual(handle('start').text, consentText);
   handle(confirm(view));
-  assert.equal(history(app).length, 3);
+  assert.equal(history(app).length, 2);
+});
+
+test('links and typed messages never grant profile access, skip preserves the lesson and settings allow opting in', t => {
+  const {app,put,handle}=setup(t,'staging','MyCourseTestRoomBot',{media:new Map([['lesson-1',{}]])});
+  put(draft);
+  const input = text => app.handle(42,'input',text,{...privateChat(42),user:{id:42,first_name:'Тестер'}});
+  const first=handle('start');
+  for (const {url} of first.entities) {
+    const [,tag,key]=/legal_beta_([a-f0-9]+)_(privacy|consent)$/.exec(url);
+    assert.equal(handle('legal-beta:'+tag+':document:'+key).legalFiles[0].text,docs[key]);
+  }
+  const retry=input('Помогите');
+  assert.match(retry.text,/Как тебя зовут/);
+  assert.deepEqual(history(app),[]);
+  assert.equal(app.store.account(42),undefined);
+  assert.match(handle(confirm(first)).text,/устарело/);
+  const intro=handle(target(retry,/:decline:/));
+  assert.match(intro.text,/Привет! Я Нина/);
+  assert.equal(history(app).find(row=>row.purpose==='profile').allowed,0);
+  assert.equal(app.store.account(42).name,null);
+  assert.doesNotMatch(handle('start').text,/Как тебя зовут/);
+  const rules=handle('demo:about');
+  assert.match(rules.text,/^Как проходить курс/);
+  const video=handle(confirm(rules));
+  assert.equal(video.clip,'lesson-1');
+  assert.equal(target(video,/^about$/),'about');
+  assert.equal(handle('demo').clip,'lesson-1');
+  assert.equal(app.store.account(42).name,null);
+  const edit=handle('account-name');
+  assert.match(handle(confirm(edit)).text,/Как обращаться/);
+  input('Лена');
+  assert.equal(history(app).find(row=>row.purpose==='profile').allowed,1);
+  assert.equal(app.store.one('SELECT address FROM learning_address WHERE account_id=42').address,'Лена');
+});
+
+test('both policy and profile revision must still match when choosing a name',t=>{
+  const {app,put,handle}=setup(t,'staging');
+  put(draft);
+  const first=handle('start');
+  put({...draft,documents:{...docs,privacy:docs.privacy+' Правка.'}});
+  const revised=handle(confirm(first));
+  assert.match(revised.text,/Как тебя зовут/);
+  assert.deepEqual(history(app),[]);
+  const intro=handle(confirm(revised));
+  assert.match(intro.text,/Привет! Я Нина/);
+  assert.match(intro.text,/Напиши имя/);
+  const home=app.handle(42,'input','Лена',privateChat(42));
+  assert.match(home.text,/Приятно познакомиться, Лена/);
+  assert.doesNotMatch(handle('start').text,/Как тебя зовут/);
 });
 
 test('the private documents command works before consent and links upload full protected files without assent', async t => {
@@ -122,7 +168,7 @@ test('offer is confirmed for the selected order only and stale revisions cannot 
   handle('buy-role:' + order.id + ':athlete');
   const terms = handle('pay-athlete:' + order.id);
   assert.match(terms.text,offerText);
-  assert.deepEqual(buttons(terms).map(b=>b.text),['Подтверждаю условия','Отмена']);
+  assert.deepEqual(buttons(terms).map(b=>b.text),['Принимаю условия']);
   assert.deepEqual(terms.entities.map(entity=>terms.text.slice(entity.offset,entity.offset+entity.length)),['договором-офертой']);
   assert.equal(terms.link_preview_options.is_disabled,true);
   assert.match(handle(confirm(terms),43).text,/устарело/);
@@ -291,7 +337,7 @@ test('two staging testers give separate assent and get separate fixed-amount inv
   assert.equal(act(55, 'start'), undefined);
   for (const id of [42, 54]) {
     const registration = act(id, 'start');
-    assert.equal(registration.text, consentText);
+    assert.ok(registration.text.startsWith(consentText));
     register(action=>act(id,action),registration);
     act(id,'checkout');
     const order = app.store.pendingOrder(id);
@@ -316,13 +362,13 @@ test('two staging testers give separate assent and get separate fixed-amount inv
   assert.equal(app.store.one("SELECT attempts FROM outbox WHERE key='unrelated'").attempts, 0);
 });
 
-test('traffic attribution waits for consent and remains fixed after registration', t => {
+test('traffic attribution waits for registration and remains fixed after registration', t => {
   const { app, put, handle } = setup(t, 'staging');
   put(draft);
   const key = 'b'.repeat(32);
   app.store.run('INSERT INTO learning_sources VALUES(?,?,?,NULL)', key, 'Тест', day);
   const consent = app.handle(42, 'start', 'src_' + key, privateChat(42));
-  assert.equal(consent.text, consentText);
+  assert.ok(consent.text.startsWith(consentText));
   assert.equal(app.store.account(42), undefined);
   register(handle,consent);
   assert.equal(app.store.account(42).source, key);
