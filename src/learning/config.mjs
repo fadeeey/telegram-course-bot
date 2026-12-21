@@ -17,7 +17,8 @@ export const learningConfig = {
   orderTtlMs: 30 * 60_000, promoAttemptLimit: 5, promoAttemptWindowMs: 15 * 60_000,
   zone: 'Europe/Moscow', trainingSlots: [], pauseMs: 168 * 60 * 60_000,
   catalog: learningLessons, lessons: learningLessons, sources: ['amd', 'direct', 'telegram', 'site'],
-  quietStart: 21 * 60, quietEnd: 9 * 60, reminderHour: 18 * 60, maxWeeklyReminders: 3,
+  // The worker may dispatch throughout the 22:00 minute. Quiet hours start inclusively.
+  quietStart: 22 * 60 + 1, quietEnd: 9 * 60, reminderHour: 18 * 60, maxWeeklyReminders: 3,
   trainingBeforeMinutes: 35, trainingAfterMinutes: 60, marketingDays: [2, 7],
 };
 export const defaultConfig = learningConfig;

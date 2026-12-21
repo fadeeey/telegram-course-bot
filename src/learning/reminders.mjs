@@ -356,12 +356,12 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       if (operation === "quiet") {
         editable(id);
         begin("pref:quiet");
-        return screen("Укажите тихие часы, например 21:00–09:00.", [button("Назад", "preferences")]);
+        return screen("Введите начало и конец тихих часов. Чтобы разрешить напоминания до 22:00 включительно, введите 22:01–09:00.", [button("Назад", "preferences")]);
       }
       if (action === "input") {
         const [from, to, extra] = (input ?? "").split(/\s*[-–—]\s*/).map(parseTime);
         requireThat(from !== undefined && to !== undefined && extra === undefined && (input ?? "").split(/[-–—]/).length === 2,
-          "Укажите интервал в формате 21:00–09:00.");
+          "Укажите интервал в формате 22:01–09:00.");
         setPreferences(id, { quiet_start: from, quiet_end: to });
         clear();
       }
