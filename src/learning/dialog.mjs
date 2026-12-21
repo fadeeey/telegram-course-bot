@@ -1,13 +1,14 @@
 import { blockAnnouncement } from "./notice-copy.mjs";
 import { learningLessons } from "./config.mjs";
 const courseTitle = "Психология в горных лыжах";
-const welcome = `Привет! Я Нина Соснина ⛷️ Много лет я занималась горными лыжами и выступала на соревнованиях. Мне знакома мысль «А если я ошибусь?», которая приходит в голову в стартовом домике.
+const introduction = `Привет! Я Нина Соснина ⛷️ Много лет я занималась горными лыжами и выступала на соревнованиях. Мне знакома мысль «А если я ошибусь?», которая приходит в голову в стартовом домике.
 
 📚 Я создала курс «Психология в горных лыжах» для спортсменов 12–18 лет и их родителей. Внутри шесть коротких видео и упражнения, которые можно попробовать на ближайшей тренировке. Будем разбираться, как справляться с волнением перед стартом, возвращать внимание к трассе и после помарки выбирать, что попробовать в следующем заезде.
 
 🤝 Если вы здесь как родитель, в курсе есть подсказки, как поддержать спортсмена до старта и после финиша без лишнего давления.
 
-🎬 Первый урок бесплатный. Начнём с того, что тебе сейчас нравится в лыжах, а в конце ты выберешь одну небольшую цель на ближайшую тренировку.
+🎬 Первый урок бесплатный. Начнём с того, что тебе сейчас нравится в лыжах, а в конце ты выберешь одну небольшую цель на ближайшую тренировку.`;
+const welcome = introduction + `
 
 👋 Как тебя зовут? Напиши имя или отправь «пропустить» / /skip.`;
 import { buy, button, course, help, LearningError, menu, migrate, money, requireThat, rules, screen } from "./ui.mjs";
@@ -325,7 +326,8 @@ export function createLearningDialog(store, {
         if (betaLegal?.eligible(id) && (action === "child-start" || !personal)) {
           store.run("INSERT OR IGNORE INTO learning_address VALUES(?,NULL,1)",id);
         }
-        if (action === "start" && (!input || source) && !address && personal) {
+        if (action === "start" && (!input || source) && !address && (personal || !access(id))) {
+          if (!personal) return { ...base(args), text: introduction };
           store.run("INSERT INTO learning_address(account_id,completed) VALUES(?,0)", id);
           begin("onboarding-name");
           return { text: welcome, persistent: true };

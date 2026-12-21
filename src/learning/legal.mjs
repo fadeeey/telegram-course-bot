@@ -163,6 +163,7 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
     id, purpose, rev[purpose], scope)?.allowed;
   const ready = (id, rev) => choice(id,'privacy',rev) && choice(id,'profile',rev) != null && choice(id,'rules',rev);
   const scopeOf = o => [o.id,o.buyer_role,o.amount,o.snapshot].join(':');
+  const invitationLabel = id => 'Приглашение № ' + digest(['invitation',id]).slice(0,8).toUpperCase();
   const familyScope = (invite,guest) => [invite.id,invite.buyer_id,guest,invite.role].join(':');
   function mayIdentify(guest,invite) {
     const bundle=legalDocuments();
@@ -181,7 +182,7 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
     const bundle = legalDocuments();
     return bundle?.status === 'draft' && choice(id,'profile',revisions(bundle)) === 1;
   }
-  function route(id, action, input, context) {
+  function route(id, action, input, context, verifiedCode = false) {
     if (action.startsWith('telegram:')) return;
     if (!eligible(id)) {
       if (action === 'child-start' || /^family-(reissue|confirm):/.test(action)) return screen('Приглашение недоступно для этого аккаунта.',[button('На главную','start')]);
@@ -203,7 +204,7 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
     const tag = digest([bundle.version, ...bodies]).slice(0, 20);
     const previousTag = digest([2, bundle.version, ...bodies]).slice(0, 20);
     const linksFor = (text, links) => Object.entries(links).map(([key, title]) => ({
-      type: 'text_link', offset: text.indexOf(title), length: title.length,
+      type: 'text_link', offset: text.lastIndexOf(title), length: title.length,
       url: `https://t.me/${betaBot}?start=legal_beta_${tag}_${key}`,
     }));
     const doc = /^legal-beta:([a-f0-9]{20}):document:(privacy|consent|offer)$/.exec(action);
@@ -239,6 +240,7 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
     let invitation, guest, order, scope = '';
     const isGuest = action === 'child-start' || action.startsWith('family-reissue:');
     const isBuyer = action.startsWith('family-confirm:');
+    if (isBuyer && !step && !verifiedCode) return stale();
     if (isGuest || isBuyer) {
       if (action === 'child-start') {
         invitation = step ? family.invitationById(input) : family.invitationByToken(input);
@@ -248,7 +250,7 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
       } else {
         const [,rid,version] = action.split(':');
         const request = store.one('SELECT * FROM family_requests WHERE id=?',rid);
-        if (!request || (isGuest && request.account_id !== id)) return expired();
+        if (!request || request.status !== 'pending' || (isGuest && request.account_id !== id)) return expired();
         invitation = family.invitationById(request.invite_id);
         guest = request.account_id;
         if (isBuyer && (invitation?.buyer_id !== id || request.version !== Number(version) ||
@@ -307,8 +309,19 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
         text = rulesText;
         confirm = 'Принимаю правила курса';
       } else if (purpose === 'family') {
-        const recipient = isBuyer ? 'Выбранный участник (Telegram ID: ' + guest + ')' : 'Покупатель, который передал вам это приглашение,';
-        text = 'Семейный доступ\n\n' + recipient + ' увидит общий профиль и прогресс, включая ранее пройденные материалы, статусы заданий, отметки о привычках, даты и время этих действий. Переписка с поддержкой и платёжные контакты останутся закрытыми.' +
+        const role = invitation.role === 'parent' ? 'родитель' : 'спортсмен';
+        const buyerRole = invitation.role === 'parent' ? 'спортсмен' : 'родитель';
+        let recipient;
+        if (isBuyer) {
+          const rid = action.split(':')[1];
+          const name = store.one('SELECT name FROM beta_guest_names WHERE request_id=?',rid)?.name || 'Имя не указано';
+          store.run('DELETE FROM beta_guest_names WHERE request_id=?',rid);
+          recipient = 'Проверьте аккаунт «' + name + '» (Telegram ID: ' + guest + '). Роль: ' + role + '.\n\nЭтот участник';
+        } else {
+          recipient = 'Роль покупателя: ' + buyerRole + '. Сверьте номер приглашения с покупателем.\n\nПокупатель';
+        }
+        text = 'Семейный доступ\n' + invitationLabel(invitation.id) + '\n\n' + recipient +
+          ' увидит общий профиль и прогресс, включая ранее пройденные материалы, статусы заданий, отметки о привычках, даты и время этих действий. Переписка с поддержкой и платёжные контакты останутся закрытыми.' +
           (isBuyer ? '' : '\n\nПередайте код лично только выбранному покупателю. После ввода кода он увидит ваше имя и Telegram ID для проверки.') + '\n\nСм. раздел 2 документа «Отдельные согласия». Код не подтверждает полномочия представителя.';
         links = {consent:'Отдельные согласия'};
         confirm = isBuyer ? 'Разрешаю доступ и подтверждаю связь' : 'Разрешаю семейный доступ';
@@ -329,5 +342,5 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
     if (step) return {resume:{action,input}};
   }
   const rulesAccepted = id => eligible(id) && choice(id,'rules',{rules:digest(['rules',rulesText])}) === 1;
-  return {route,canIssue,personal,eligible,rulesAccepted,mayIdentify};
+  return {route,canIssue,personal,eligible,rulesAccepted,mayIdentify,invitationLabel};
 }
