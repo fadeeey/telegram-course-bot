@@ -1,3 +1,4 @@
+import { parentNotice } from './notification-content.mjs';
 import { randomUUID } from 'node:crypto';
 import { addDays, day, instant, local, parseTime, showTime } from './time.mjs';
 import { button, migrate, requireThat, screen } from './ui.mjs';
@@ -115,8 +116,8 @@ export function createParentNotifications(store, { family, profiles, outbox, qui
     if(!items.length) return;
     if(items.includes('course')) {const i=items.indexOf('complete');if(i>=0)items.splice(i,1);}
     if(job.kind==='parent-progress') store.run("UPDATE outbox SET data=? WHERE key=? AND status='leased'",JSON.stringify({...job.data,event_ids:rows.map(row=>row.id)}),job.key);
-    const lines={open:'Открыт новый блок.',complete:'Спортсмен завершил блок.',inactive:'Спортсмен не проявлял активности 7 дней.',weekly:'Еженедельный отчёт: завершено блоков '+store.one('SELECT count(*) n FROM block_progress WHERE enrollment_id=? AND completed_at IS NOT NULL',member.a.id).n+' из '+store.curriculum(member.a.id).lessons.length+'.',course:'Спортсмен завершил курс.'};
-    return {dueAt:quietUntil(now,zone,p),text:items.map(x=>lines[x]).join('\n'),reply_markup:username?{inline_keyboard:[[{text:'📊 Открыть прогресс',url:'https://t.me/'+username+'?start=go_course'}]]}:undefined};
+    const completed = store.one('SELECT count(*) n FROM block_progress WHERE enrollment_id=? AND completed_at IS NOT NULL',member.a.id).n;
+    return {dueAt:quietUntil(now,zone,p), ...parentNotice(username, items, completed, store.curriculum(member.a.id).lessons.length)};
   }
   function handle({id,action,input,form,begin,clear}) {
     if(action!=='parent-notifications' && !action.startsWith('parent-pref:') && !(action==='input' && form?.kind==='parent-pref:quiet')) return;

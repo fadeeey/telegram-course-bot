@@ -1,35 +1,15 @@
-import { invoiceText, paidText } from "./notice-copy.mjs";
 import { randomBytes, randomUUID } from 'node:crypto';
 import { button, migrate, requireThat, screen, money } from './ui.mjs';
-import { previewNotifications } from './reminders.mjs';
+import { notificationPreview } from './notification-previews.mjs';
 import { ownerStats } from './owner-stats.mjs';
 import { traffic } from './traffic.mjs';
 
-export function createOwner(store, { ownerIds = new Set(), grants, audience, username, support } = {}) {
+export function createOwner(store, { ownerIds = new Set(), grants, audience, username, support, remindersEnabled, marketingEnabled } = {}) {
   migrate(store, 'owner-audit-1', `CREATE TABLE learning_owner_audit(id TEXT PRIMARY KEY, actor_id INTEGER NOT NULL, operation TEXT NOT NULL, target TEXT NOT NULL, created_at INTEGER NOT NULL) STRICT;`);
   const back = button('⬅️ Панель','owner:home');
   const validId = text => /^\d{1,15}$/.test(text ?? '') && Number.isSafeInteger(Number(text)) && Number(text)>0;
   const audit = (id,operation,target) => store.run('INSERT INTO learning_owner_audit VALUES(?,?,?,?,?)',randomUUID(),id,operation,String(target),store.now());
   const home = id => screen('🔒 Панель владельца',[button('💬 Поддержка · новых: '+support.openCount(id),'support-admin-list:0')],[button('➕ Выдать доступ','owner:grant'),button('➖ Отозвать доступ','owner:revoke')],[button('🎟 Промокоды','owner:promos'),button('📊 Статистика','owner:stats')],[button('🔗 Источники трафика','owner:traffic')],[button('🔔 Примеры уведомлений','owner:previews')]);
-  const previewSamples = () => {
-    const buttons = {
-      'grant-open':['Открыть курс'], payment:['Открыть курс','📅 Настроить тренировки','✨ Как получить максимум'],
-      'payment-invoice':['Перейти к оплате','Проверить оплату','Назад'], 'payment-receipt':['Открыть чек'],
-      reply:['Открыть обращение'], 'training-setup':['Настроить тренировки'], marketing:['Открыть настройки'],
-      training:['На главную'], 'training-after':['На главную'], homework:['На главную'],
-      habit:['Открыть привычки'], 'block-open':['Открыть блок'], 'parent-progress':['Открыть прогресс'], 'parent-report':['Открыть прогресс'],
-    };
-    return [
-      {kind:'grant-open',text:'🎉 Доступ к курсу открыт.'}, {kind:'payment',text:paidText(true)},
-      {kind:'payment-invoice',text:invoiceText(store.config.standardPrice)}, {kind:'payment-receipt',text:'Чек об оплате готов.'},
-      {kind:'reply',text:'Поддержка ответила'}, {kind:'training-setup',text:'Если хотите, добавьте расписание тренировок в настройках курса.'},
-      {kind:'marketing',text:'Если хотите вернуться к курсу, бесплатный урок и программа ждут в боте. Вопросы можно задать в разделе помощи.'},
-      {kind:'training-after',text:'Как прошла тренировка? Если успел попробовать практику, можешь отметить это в задании.'},
-      {kind:'parent-progress',text:'Открыт новый блок.\nСпортсмен завершил блок.'},
-      {kind:'parent-report',text:'Еженедельный отчёт: завершено блоков 2 из 6.\nСпортсмен не проявлял активности 7 дней.'},
-      ...previewNotifications(),
-    ].map(sample=>({...sample,buttons:buttons[sample.kind] ?? ['Открыть прогресс']}));
-  };
   function confirmEdit(target,field,value,label,begin){const token=randomBytes(12).toString('hex');begin('owner-confirm',{op:'amd-edit',target,field,value,token});return screen(`Сохранить изменение AMD Sports?\n${label}\nОформленные заказы не изменятся.`,[button('✅ Сохранить','owner:confirm:'+token)],[back]);}
   function handle({id,action,input,form,begin,clear,context={}}) {
     const relevant=action==='admin'||action.startsWith('owner:')||(action==='input'&&form?.kind?.startsWith('owner-'));
@@ -39,9 +19,10 @@ export function createOwner(store, { ownerIds = new Set(), grants, audience, use
     if(action==='owner:traffic'||action.startsWith('owner:traffic:')||(action==='input'&&form?.kind==='owner-source')){
       return traffic(store,{id,action,input,form,begin,clear,audit,username});
     }
-    if(action==='owner:noop')return screen('Это пример кнопки. Действия не выполняются.',[button('🔔 К примерам','owner:previews')],[back]);
-    if(action==='owner:previews')return screen('🔔 Примеры уведомлений\nТексты показаны только вам. Кнопки в примерах не выполняют действий.',...previewSamples().map(({kind})=>[button(kind,'owner:preview:'+kind)]),[back]);
-    if(action.startsWith('owner:preview:')){const sample=previewSamples().find(x=>x.kind===action.slice(14));requireThat(sample,'Пример не найден.');return screen('🔎 Пример: '+sample.kind+'\n\n'+sample.text,sample.buttons.map(label=>button(label+' (пример)','owner:noop')),[button('⬅️ К примерам','owner:previews')],[back]);}
+    if(action==='owner:noop') return { noop: true };
+    if(action==='owner:previews'||action.startsWith('owner:preview:')) {
+      return notificationPreview(action, store.config, { remindersEnabled, marketingEnabled });
+    }
     if(action==='owner:stats'||action.startsWith('owner:stats:')) return ownerStats(store,audience,action) ?? screen('Экран устарел.',[back]);
     if(action==='owner:grant'||action==='owner:revoke'){begin(action==='owner:grant'?'owner-grant-id':'owner-revoke-id');return screen('Введите числовой Telegram ID получателя.',[back]);}
     if(action==='owner:amd-create'){begin('owner-amd-name');return screen('Введите название кампании AMD Sports (до 80 символов).',[back]);}

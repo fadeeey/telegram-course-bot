@@ -21,6 +21,10 @@
 | Воронка и источники | `audience.mjs`, `owner-stats.mjs`, `traffic.mjs`, `learning_sources`, `accounts.source`, события и заказы | `learning-traffic.test.mjs`, `learning-app.test.mjs` |
 | Документы, обращения и удаление | `legal.mjs`, `support.mjs`, `support_roles`, `support_tickets`, `deletion_requests` | `settings-support.test.mjs`, `learning-legal.test.mjs`, [проверки адресата](settings-support.md) |
 
+### Примеры автоматических уведомлений
+
+[Общие шаблоны](../../src/learning/notification-content.mjs) формируют текст и клавиатуру для доставки и для [примеров владельца](../../src/learning/notification-previews.mjs). При добавлении события проверьте, что его действительно планирует очередь, и учтите флаги среды. Для примеров используйте синтетические значения без чтения заказов и переписки. После проверки роли в `owner.mjs` остаются только видимые свойства кнопок и безопасное действие `owner:noop`. В `telegram.mjs` отдельное сообщение не заменяет меню. [Тест имитации Telegram](../../test/notification-previews.test.mjs) проверяет адресата, действия кнопок, состояние данных и условия показа.
+
 ## Среды и выпуск
 
 1. Для локальной проверки используйте Node.js 24 и тестовые данные. Веб-демо в [server.mjs](../../src/server.mjs) запускается отдельно. Тесты Telegram используют подмену API. [Настройка локального бота](../LOCAL_DEVELOPMENT.md).

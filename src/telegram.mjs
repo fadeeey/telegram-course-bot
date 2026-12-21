@@ -338,7 +338,9 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
       const answer = { callback_query_id: query.id };
       let acknowledged = false;
       const notice = learning && isInvoiceNotice?.(chat, query.message.message_id, query.data) === true;
-      if ((navigation.get(chat) !== query.message.message_id || !query.message.message_id) && !notice) {
+      if (learning && query.data === "owner:noop") {
+        // Preview buttons only acknowledge the tap. The owner's menu stays active.
+      } else if ((navigation.get(chat) !== query.message.message_id || !query.message.message_id) && !notice) {
         if (learning && ['demo','demo:about'].includes(query.data)) {
           traceOwnerEvent?.(chat, 'stale_free', query.message.message_id);
           answer.text = "Это старое меню. Отправьте /start и откройте урок из актуального меню.";
@@ -373,7 +375,9 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
           if (learning && ['demo','demo:about'].includes(query.data) && content) traceOwnerEvent?.(chat, 'open_free', query.message.message_id);
           const hasMedia = query.message.video || query.message.document || navigation.clip?.(chat);
           const asset = content?.clip && media.get(content.clip);
-          if (learning && content?.legalFiles) {
+          if (learning && content?.notificationPreview) {
+            await sendText(chat, content);
+          } else if (learning && content?.legalFiles) {
             await sendLegalFiles(chat, content.legalFiles);
           } else if (learning && content?.documentClip) {
             const clip = content.documentClip;
@@ -421,7 +425,7 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
           } else if (content && notice) await sendText(chat, content);
           else if (content) await editScreen(chat, query.message, content);
           else answer.text = "Эта кнопка устарела. Откройте меню командой /start.";
-          if (content && !content.legalFiles) await retireTemporary?.(call, chat, navigation.get(chat)).catch(() => {});
+          if (content && !content.legalFiles && !content.notificationPreview) await retireTemporary?.(call, chat, navigation.get(chat)).catch(() => {});
         } catch (error) {
           if (error.status !== 400) throw error;
           if (!error.notModified) answer.text = "Не удалось обновить сообщение. Попробуйте ещё раз или отправьте /start.";

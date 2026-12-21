@@ -1,8 +1,8 @@
-import { blockAnnouncement } from "./notice-copy.mjs";
-import { createHash, randomUUID } from "node:crypto";
+import { blockNotice, scheduleNotice, marketingNotice, practiceNotice } from "./notification-content.mjs";
+import { randomUUID } from "node:crypto";
 import { createParentNotifications } from "./parent-notifications.mjs";
 import { addDays, day, instant, local, minute, parseTime, showTime } from "./time.mjs";
-import { buy, buttonLabel, button, course, help, menu, migrate, requireThat, screen } from "./ui.mjs";
+import { buy, button, course, help, menu, migrate, requireThat, screen } from "./ui.mjs";
 
 const prefsButton = button("🔔 Уведомления", "preferences");
 const habitButton = button("🌱 Мои привычки", "habits");
@@ -185,7 +185,6 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       });
     }
   }
-  const link = (label, action) => username ? { inline_keyboard: [[{ text: buttonLabel(label), url: "https://t.me/" + username + "?start=go_" + action }]] } : undefined;
   function preparation(job) {
     const { kind, data, recipient } = job;
     const now = store.now();
@@ -197,7 +196,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       if (outbox.suppressed(target)) return;
       const view = blocks.overview(target);
       if (!view || view.enrollment_id !== enrollment.id || view.current !== data.block_id || view.status !== "active") return;
-      return { recipient: target, text: blockAnnouncement(catalogFor(enrollment.id)[data.block_id]), reply_markup: link("▶️ Открыть блок", "block_" + (/^[A-Za-z0-9_-]{1,55}$/.test(data.block_id) && !/^h_[a-f0-9]{32}$/.test(data.block_id) ? data.block_id : "h_" + createHash("sha256").update(data.block_id).digest("hex").slice(0, 32))) };
+      return { recipient: target, ...blockNotice(username, catalogFor(enrollment.id)[data.block_id]) };
     }
     if (kind === "training-setup") {
       if (outbox.suppressed(recipient)) return;
@@ -206,7 +205,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       const explicit = store.one("SELECT * FROM notification_preferences WHERE account_id=?", recipient);
       if (explicit && (!explicit.enabled || explicit.muted_until > now || JSON.parse(explicit.disabled).includes("training"))) return;
       const info = profiles.profile(access.id);
-      return { dueAt: quietUntil(now, info.zone, explicit ?? preferences(recipient)), text: "Если хотите, добавьте расписание тренировок в настройках курса.", reply_markup: link("Настроить тренировки", "training") };
+      return { dueAt: quietUntil(now, info.zone, explicit ?? preferences(recipient)), ...scheduleNotice(username) };
     }
     // Release 57 queued standalone calendar questions, unrelated to actual sessions.
     if (kind === "checkin" || !enabled || outbox.suppressed(recipient)) return;
@@ -217,9 +216,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       if (!user?.marketing || user.audience !== "adult" || access) return;
       const dueAt = Math.max((marketingAnchor(recipient) ?? user.first_seen) + data.dayOffset * day,
         quietUntil(now, config.zone, preferences(recipient)));
-      return { dueAt, text: data.index === 0 ? "Если хотите вернуться к курсу, бесплатный урок и программа ждут в боте. Вопросы можно задать в разделе помощи."
-        : "Если курс пока не подошёл, можно поделиться причиной или задать вопрос нам. Напоминания отключаются в «Настройках».",
-      reply_markup: link("Открыть настройки", "settings") };
+      return { dueAt, ...marketingNotice(username, data.index) };
     }
     if (!["training", "homework", "habit"].includes(kind) || !["athlete", "shared"].includes(access?.role) || access.id !== data.enrollment_id) return;
     const p = preferences(recipient);
@@ -274,13 +271,9 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       if (limits.today || limits.weekly >= config.maxWeeklyReminders || sameDayTraining) return { dueAt: nextEvening };
     } else if (limits.today || limits.weekly >= config.maxWeeklyReminders) return;
     const name = info.preferred || info.name;
-    const text = kind === "training"
-      ? data.phase === "before" ? "На ближайшей тренировке можно попробовать практику из текущего блока. Она доступна на главной." : "Как прошла тренировка? Если успел попробовать практику, можешь отметить это в задании."
-      : kind === "habit" ? "Практика: " + currentHabits[habit.block_id].habit + ". Можно отметить её в разделе привычек."
-      : "Как продвигается задание? Можно открыть его и выбрать посильный следующий шаг.";
-    const target = kind === "habit" ? "habits" : "course";
-    return { dueAt: quietUntil(now, info.zone, p), text: (name ? name + ", " + text[0].toLowerCase() + text.slice(1) : text),
-      reply_markup: link(kind === "habit" ? "Открыть привычки" : "На главную", target) };
+    return { dueAt: quietUntil(now, info.zone, p), ...practiceNotice(username, kind, {
+      name, phase: data.phase, habit: kind === "habit" ? currentHabits[habit.block_id].habit : undefined,
+    }) };
   }
   function settings(id) {
     const access = family.access(id);
@@ -387,19 +380,4 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
 
   }
   return { handle, plan, preparation, preferences, putHabit, mark, setPreferences, quietUntil };
-}
-
-// Static examples contain no account data and do not enqueue messages.
-export function previewNotifications() {
-  return [
-    { kind: 'training', text: 'На ближайшей тренировке можно попробовать практику из текущего блока.' },
-    { kind: 'homework', text: 'Как продвигается задание? Можно открыть его и выбрать посильный следующий шаг.' },
-    { kind: 'habit', text: 'Можно уделить время практике из курса.' },
-    { kind: 'block-open', text: 'Новый блок открыт.' },
-    { kind: 'parent-block-open', text: 'Для спортсмена открыт новый блок.' },
-    { kind: 'parent-block-complete', text: 'Спортсмен завершил блок.' },
-    { kind: 'parent-inactive', text: 'Спортсмен не проявлял активности семь дней.' },
-    { kind: 'parent-weekly', text: 'Еженедельный отчёт о прохождении курса.' },
-    { kind: 'parent-course-complete', text: 'Спортсмен завершил курс.' },
-  ];
 }
