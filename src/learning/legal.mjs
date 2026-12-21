@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
-import { button, migrate, screen } from './ui.mjs';
+import { button, migrate, screen, money } from './ui.mjs';
 
 const titles = {
   offer: 'Договор-оферта',
@@ -10,19 +10,7 @@ const titles = {
 };
 const betaBot = 'MyCourseTestRoomBot';
 const betaDocumentOrder = ['privacy', 'consent', 'offer'];
-const layouts = {
-  consent: {
-    text: 'Персональные данные\n\nДля продолжения ознакомьтесь с политикой обработки персональных данных и согласием на обработку персональных данных.',
-    links: { privacy: 'политикой обработки персональных данных', consent: 'согласием на обработку персональных данных' },
-    confirm: 'Согласен',
-  },
-  offer: {
-    text: 'Условия участия\n\nПеред оплатой ознакомьтесь с договором-офертой и подтвердите принятие его условий.',
-    links: { offer: 'договором-офертой' },
-    confirm: 'Принимаю условия',
-  },
-};
-const orderAction = /^(?:buy-role|provider-parent|provider-athlete|pay|pay-adult|pay-parent|pay-athlete|activate-parent|activate-athlete):([a-f0-9-]{36})(?::|$)/i;
+const orderAction = /^(?:provider|pay|activate)-(parent|athlete):([a-f0-9-]{36})(?::|$)/;
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const maxBytes = 128 * 1024;
 const invalidText = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufffd]/u;
@@ -78,7 +66,7 @@ export function createLegalDocuments(contract, contractFile, now = Date.now) {
     }
     if (draft && bundle.versions !== undefined && (!bundle.versions || typeof bundle.versions !== 'object' ||
         Array.isArray(bundle.versions) || Object.entries(bundle.versions).some(([kind, value]) =>
-          !Object.hasOwn(layouts, kind) || typeof value !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,39}$/.test(value)))) return;
+          !['consent','offer'].includes(kind) || typeof value !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,39}$/.test(value)))) return;
     return bundle;
   };
   return Object.assign(load, { draft });
@@ -128,14 +116,7 @@ export function legalScreen(bundle, action) {
   };
 }
 
-function documentVersion(bundle, kind) {
-  const keys = Object.keys(layouts[kind].links);
-  const declared = bundle.versions?.[kind];
-  const revision = digest([kind, declared ?? null, ...keys.map(key => bundle.documents[key])]);
-  return { revision, version: declared ?? 'sha256:' + revision };
-}
-
-export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username, additionalTester }) {
+export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username, additionalTester, family, rulesText }) {
   if (legalDocuments?.draft !== true || username?.toLowerCase() !== betaBot.toLowerCase()) return;
   migrate(store, 'legal-beta-2', `
     CREATE TABLE learning_beta_assent (
@@ -150,32 +131,72 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
       revision TEXT NOT NULL, nonce TEXT NOT NULL, action TEXT NOT NULL, input TEXT, expires_at INTEGER NOT NULL
     ) STRICT;`);
 
-  const accepted = (id, kind, bundle) => bundle?.status === 'draft' &&
-    Boolean(store.one('SELECT 1 FROM learning_beta_assent WHERE account_id=? AND kind=? AND revision=?',
-      id, kind, documentVersion(bundle, kind).revision));
+  // The earlier combined decision contains neither the optional choice nor the recipient.
+  // Leave its audit records intact, but never resume an old unscoped confirmation.
+  migrate(store, 'legal-beta-3', `
+    DELETE FROM learning_beta_legal_pending;
+    CREATE TABLE beta_choices(
+      account_id INTEGER NOT NULL, purpose TEXT NOT NULL, scope TEXT NOT NULL,
+      revision TEXT NOT NULL, allowed INTEGER NOT NULL, decided_at INTEGER NOT NULL,
+      PRIMARY KEY(account_id,purpose,scope)
+    ) STRICT;
+    CREATE TABLE beta_guest_names(request_id TEXT PRIMARY KEY REFERENCES family_requests(id) ON DELETE CASCADE,name TEXT NOT NULL) STRICT;
+    CREATE TRIGGER beta_clear_invite_name AFTER UPDATE OF status ON family_invites WHEN NEW.status <> 'open'
+      BEGIN DELETE FROM beta_guest_names WHERE request_id IN (SELECT id FROM family_requests WHERE invite_id=NEW.id); END;
+    CREATE TABLE beta_steps(account_id INTEGER PRIMARY KEY, nonce TEXT NOT NULL, purpose TEXT NOT NULL,
+      revision TEXT NOT NULL, action TEXT NOT NULL, input TEXT, expires_at INTEGER NOT NULL) STRICT;`);
   const eligible = id => ownerIds.has(id) || (additionalTester !== undefined && id === additionalTester);
-  const canIssue = id => {
-    if (!eligible(id)) return false;
-    const bundle = legalDocuments();
-    return accepted(id, 'consent', bundle) && accepted(id, 'offer', bundle);
+  const section = (bundle, index) => {
+    const body = bundle.documents.consent;
+    const sections = body.split(/^## (?=\d+\. )/m);
+    return sections[index]?.trim() || body;
   };
-
+  const revisions = bundle => ({
+    privacy: digest(['privacy', bundle.documents.privacy]),
+    profile: digest(['profile', section(bundle, 1)]),
+    rules: digest(['rules', rulesText]),
+    family: digest(['family', section(bundle, 2)]),
+    offer: digest(['offer', bundle.versions?.offer, bundle.documents.offer]),
+  });
+  const choice = (id, purpose, rev, scope = '') => store.one(
+    'SELECT allowed FROM beta_choices WHERE account_id=? AND purpose=? AND revision=? AND scope=?',
+    id, purpose, rev[purpose], scope)?.allowed;
+  const ready = (id, rev) => choice(id,'privacy',rev) && choice(id,'profile',rev) != null && choice(id,'rules',rev);
+  const scopeOf = o => [o.id,o.buyer_role,o.amount,o.snapshot].join(':');
+  const familyScope = (invite,guest) => [invite.id,invite.buyer_id,guest,invite.role].join(':');
+  function mayIdentify(guest,invite) {
+    const bundle=legalDocuments();
+    if (!eligible(guest) || bundle?.status !== 'draft') return false;
+    const rev = revisions(bundle);
+    return ready(guest,rev) && choice(guest,'family',rev,familyScope(invite,guest)) === 1;
+  }
+  function canIssue(id) {
+    const bundle = legalDocuments(), order = store.pendingOrder(id);
+    if (!eligible(id) || bundle?.status !== 'draft' || !order) return false;
+    const rev = revisions(bundle);
+    return Boolean(ready(id,rev) && choice(id,'offer',rev,scopeOf(order)));
+  }
+  function personal(id) {
+    if (!eligible(id)) return true;
+    const bundle = legalDocuments();
+    return bundle?.status === 'draft' && choice(id,'profile',revisions(bundle)) === 1;
+  }
   function route(id, action, input, context) {
-    if (!eligible(id)) return;
-    const privateChat = context.chatType === 'private' && context.chat?.type === 'private' && context.chat.id === id;
-    const command = action === 'documents' || action.startsWith('legal-beta:');
-    const orderId = orderAction.exec(action)?.[1];
-    const form = action === 'input' && store.one('SELECT kind,data FROM learning_forms WHERE account_id=? AND expires_at>?',
-      id, store.now());
-    const paid = orderId && store.one("SELECT 1 FROM orders WHERE id=? AND buyer_id=? AND status='paid'", orderId, id);
-    const purchase = !paid && (orderId || action === 'checkout' || action === 'promo' || action.startsWith('promo-order:') ||
-      ['payment-contact', 'promo'].includes(form?.kind));
-    const registration = !action.startsWith('telegram:') && (action === 'start' || action === 'account-name' ||
-      form?.kind === 'onboarding-name' || !store.account(id));
-    if (!command && !purchase && !registration) return;
+    if (action.startsWith('telegram:')) return;
+    if (!eligible(id)) {
+      if (action === 'child-start' || /^family-(reissue|confirm):/.test(action)) return screen('Приглашение недоступно для этого аккаунта.',[button('На главную','start')]);
+      return;
+    }
     const unavailable = () => screen('Документы сейчас недоступны.', [button('На главную', 'start')]);
-    if (!privateChat) return unavailable();
-
+    if (context.chatType !== 'private' || context.chat?.type !== 'private' || context.chat.id !== id ||
+        (context.user && (context.user.id !== id || context.user.is_bot))) return unavailable();
+    const material = action === 'documents' || action.startsWith('legal-beta:');
+    const form = action === 'input' && store.one('SELECT kind,data FROM learning_forms WHERE account_id=? AND expires_at>?', id,store.now());
+    const entering = action === 'start' || action === 'demo' || action === 'demo:about' || !store.account(id);
+    const profile = ['account-name','profile:name','profile:preferred'].includes(action) ||
+      ['account-name','onboarding-name','profile:name','profile:preferred'].includes(form?.kind);
+    const joining = action === 'child-start' || action.startsWith('family-reissue:') || action.startsWith('family-confirm:');
+    if (!material && !entering && !joining && !profile && !orderAction.test(action) && form?.kind !== 'payment-contact') return;
     const bundle = legalDocuments();
     if (bundle?.status !== 'draft') return unavailable();
     const bodies = Object.keys(titles).map(key => bundle.documents[key]);
@@ -197,46 +218,116 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
         entities: linksFor(text, links), link_preview_options: { is_disabled: true } };
     }
 
-    const mark = /^legal-beta:confirm:([a-f0-9]{24})$/.exec(action);
+    const rev = revisions(bundle);
+    const stale = () => screen('Подтверждение устарело. Откройте актуальный экран.', [button('На главную','start')]);
+    const expired = () => screen('Приглашение или код недействительны. Попросите обновить их.', [button('На главную','start')]);
+    if (action === 'start' || action === 'child-start') store.run('DELETE FROM beta_steps WHERE account_id=?',id);
+    const mark = /^legal-beta:(confirm|decline):([a-f0-9]{24})$/.exec(action);
+    let step;
     if (mark) {
-      const pending = store.one('SELECT * FROM learning_beta_legal_pending WHERE account_id=? AND nonce=? AND expires_at>?',
-        id, mark[1], store.now());
-      if (!pending) return unavailable();
-      const { revision, version } = documentVersion(bundle, pending.kind);
-      if (pending.revision !== revision) {
-        store.run('DELETE FROM learning_beta_legal_pending WHERE account_id=?', id);
-        return route(id, pending.action, pending.input, context) ?? unavailable();
-      }
-      store.run('INSERT OR IGNORE INTO learning_beta_assent VALUES (?,?,?,?,?)', id, pending.kind, revision, version, store.now());
-      store.run('DELETE FROM learning_beta_legal_pending WHERE account_id=?', id);
-      return { resume: { action: pending.action, input: pending.input ?? undefined } };
-    }
-    if (command) return unavailable();
-
-    const kind = !accepted(id, 'consent', bundle) ? 'consent'
-      : purchase && !accepted(id, 'offer', bundle) ? 'offer' : undefined;
-    if (!kind) return;
-    // Prompt again through the normal route instead of storing an unconfirmed contact or promo code.
-    let resumeAction = action;
+      step = store.one('SELECT * FROM beta_steps WHERE account_id=? AND nonce=? AND expires_at>?',id,mark[2],store.now());
+      if (!step) return stale();
+      store.run('DELETE FROM beta_steps WHERE account_id=?',id);
+      action = step.action;
+      input = step.input ?? undefined;
+    } else if (material) return stale();
     if (form?.kind === 'payment-contact') {
       const payment = JSON.parse(form.data);
-      resumeAction = 'provider-' + payment.role + ':' + payment.orderId;
-    } else if (form?.kind === 'promo') {
-      const promo = JSON.parse(form.data);
-      resumeAction = promo.orderId ? 'promo-order:' + promo.orderId : 'promo';
-    } else if (form?.kind === 'onboarding-name') {
-      resumeAction = 'account-name';
+      action = 'provider-' + payment.role + ':' + payment.orderId;
+    } else if (form && profile) action = form.kind.startsWith('profile:') ? 'profile:name' : 'account-name';
+
+    let invitation, guest, order, scope = '';
+    const isGuest = action === 'child-start' || action.startsWith('family-reissue:');
+    const isBuyer = action.startsWith('family-confirm:');
+    if (isGuest || isBuyer) {
+      if (action === 'child-start') {
+        invitation = step ? family.invitationById(input) : family.invitationByToken(input);
+        if (!invitation) return expired();
+        input = invitation.id;
+        guest = id;
+      } else {
+        const [,rid,version] = action.split(':');
+        const request = store.one('SELECT * FROM family_requests WHERE id=?',rid);
+        if (!request || (isGuest && request.account_id !== id)) return expired();
+        invitation = family.invitationById(request.invite_id);
+        guest = request.account_id;
+        if (isBuyer && (invitation?.buyer_id !== id || request.version !== Number(version) ||
+            request.verified_version !== request.version || request.expires_at <= store.now())) return expired();
+      }
+      if (!invitation || guest === invitation.buyer_id) return expired();
+      if (family.access(guest)?.id === invitation.enrollment_id && family.access(guest)?.role === invitation.role)
+        return screen('Курс уже подключён.',[button('🏠 На главную','course')]);
+      if (!family.invitationAvailable(invitation,guest)) return expired();
+      scope = familyScope(invitation,guest);
+      if (isBuyer && (!eligible(guest) || !ready(guest,rev) || !choice(guest,'family',rev,scope))) return expired();
     }
-    const resumeInput = resumeAction === 'start' && /^src_[a-z0-9_-]{1,48}$/i.test(input ?? '') ? input : null;
-    const nonce = randomBytes(12).toString('hex');
-    const { revision } = documentVersion(bundle, kind);
-    store.run(`INSERT INTO learning_beta_legal_pending VALUES (?,?,?,?,?,?,?)
-      ON CONFLICT(account_id) DO UPDATE SET kind=excluded.kind, revision=excluded.revision, nonce=excluded.nonce,
-      action=excluded.action, input=excluded.input, expires_at=excluded.expires_at`,
-    id, kind, revision, nonce, resumeAction, resumeInput, store.now() + 20 * 60_000);
-    const { text, links, confirm } = layouts[kind];
-    return { text, entities: linksFor(text, links), link_preview_options: { is_disabled: true },
-      reply_markup: { inline_keyboard: [[{ text: confirm, callback_data: 'legal-beta:confirm:' + nonce }]] } };
+    const match = orderAction.exec(action);
+    if (match) {
+      order = store.pendingOrder(id);
+      if (!order || order.id !== match[2] || order.buyer_role !== match[1] ||
+          (order.amount === 0) !== action.startsWith('activate-')) return step ? stale() : undefined;
+      scope = scopeOf(order);
+    }
+    const modifying = ['account-name','profile:name','profile:preferred'].includes(action);
+    const required = ['privacy','profile','rules', ...(invitation ? ['family'] : order ? ['offer'] : [])];
+    for (const purpose of required) {
+      const target = ['family','offer'].includes(purpose) ? scope : '';
+      const previous = choice(id,purpose,rev,target);
+      if (previous || (purpose === 'profile' && previous === 0 && !modifying)) continue;
+      const revision = digest([purpose,rev[purpose],target,action]);
+      if (step?.purpose === purpose && step.revision === revision) {
+        const yes = mark[1] === 'confirm';
+        if (!yes && purpose !== 'profile') {
+          return screen(purpose === 'family' ? 'Семейная связь не создана.' : 'Действие отменено.',[button('На главную','start')]);
+        }
+        store.run('INSERT OR REPLACE INTO beta_choices VALUES(?,?,?,?,?,?)',id,purpose,target,rev[purpose],Number(yes),store.now());
+        if (!yes && purpose === 'profile') {
+          store.run('UPDATE learning_address SET address=NULL,completed=1 WHERE account_id=?',id);
+          store.run("DELETE FROM learning_forms WHERE account_id=? AND kind IN ('onboarding-name','account-name','profile:name','profile:preferred')",id);
+        }
+        if (!yes && modifying) return screen('Персонализация отключена. Доступ к курсу сохранён.',[button('Настройки','settings')]);
+        if (purpose === 'offer' && order.amount === 0) return { resume: {action:'order-view:' + order.id} };
+        continue;
+      }
+      const nonce = randomBytes(12).toString('hex');
+      const savedInput = action === 'child-start' || (action === 'start' && /^src_[a-z0-9_-]{1,48}$/i.test(input ?? '')) ? input : null;
+      store.run('INSERT OR REPLACE INTO beta_steps VALUES(?,?,?,?,?,?,?)',id,nonce,purpose,revision,action,savedInput,
+        Math.min(store.now()+20*60_000,invitation?.expires_at ?? Infinity,order?.expires_at ?? Infinity));
+      let text, confirm, links = {}, decline;
+      if (purpose === 'privacy') {
+        text = 'Персональные данные\n\nОзнакомьтесь с политикой обработки персональных данных.';
+        links = {privacy:'политикой обработки персональных данных'};
+        confirm = 'Ознакомился с политикой';
+      } else if (purpose === 'profile') {
+        text = 'Персонализация профиля\n\nРазрешаете вести профиль и обращаться к вам по имени? См. раздел 1 документа «Отдельные согласия». Отказ не мешает покупке и прохождению курса.';
+        links = {consent:'Отдельные согласия'};
+        confirm = 'Разрешаю персонализацию';
+        decline = 'Продолжить без персонализации';
+      } else if (purpose === 'rules') {
+        text = rulesText;
+        confirm = 'Принимаю правила курса';
+      } else if (purpose === 'family') {
+        const recipient = isBuyer ? 'Выбранный участник (Telegram ID: ' + guest + ')' : 'Покупатель, который передал вам это приглашение,';
+        text = 'Семейный доступ\n\n' + recipient + ' увидит общий профиль и прогресс, включая ранее пройденные материалы, статусы заданий, отметки о привычках, даты и время этих действий. Переписка с поддержкой и платёжные контакты останутся закрытыми.' +
+          (isBuyer ? '' : '\n\nПередайте код лично только выбранному покупателю. После ввода кода он увидит ваше имя и Telegram ID для проверки.') + '\n\nСм. раздел 2 документа «Отдельные согласия». Код не подтверждает полномочия представителя.';
+        links = {consent:'Отдельные согласия'};
+        confirm = isBuyer ? 'Разрешаю доступ и подтверждаю связь' : 'Разрешаю семейный доступ';
+        decline = 'Не подключать';
+      } else {
+        text = 'Условия участия\n\nЗаказ на курс · ' + (order.buyer_role === 'parent' ? 'родитель' : 'спортсмен') +
+          ' · ' + money(order.amount) + '\n\nОзнакомьтесь с договором-офертой и подтвердите условия. ' +
+          (order.amount === 0 ? 'Договор заключается при подтверждении бесплатной активации.' : 'Договор заключается при полной оплате.');
+        links = {offer:'договором-офертой'};
+        confirm = 'Подтверждаю условия';
+        decline = 'Отмена';
+      }
+      const rows = [[{text:confirm,callback_data:'legal-beta:confirm:'+nonce}]];
+      if (decline) rows.push([{text:decline,callback_data:'legal-beta:decline:'+nonce}]);
+      return {text,entities:linksFor(text,links),link_preview_options:{is_disabled:true},reply_markup:{inline_keyboard:rows}};
+    }
+    if (action === 'child-start') return {resume:{action,input:{inviteId:invitation.id}}};
+    if (step) return {resume:{action,input}};
   }
-  return { route, canIssue };
+  const rulesAccepted = id => eligible(id) && choice(id,'rules',{rules:digest(['rules',rulesText])}) === 1;
+  return {route,canIssue,personal,eligible,rulesAccepted,mayIdentify};
 }

@@ -17,7 +17,7 @@ export function normalizeName(input) {
     !value.split(" ").some((word) => profanity.test(word)) ? value : undefined;
 }
 
-export function createProfiles(store, access) {
+export function createProfiles(store, access, personal) {
   migrate(store, "profile-1", `
     CREATE TABLE training_slots (
       id TEXT PRIMARY KEY,
@@ -28,7 +28,12 @@ export function createProfiles(store, access) {
       UNIQUE (enrollment_id, weekday, start_min)
     ) STRICT;
   `);
-  const profile = (id) => store.one("SELECT * FROM participants WHERE enrollment_id=?", id);
+  const profile = id => {
+    const row = store.one("SELECT * FROM participants WHERE enrollment_id=?", id);
+    if (!row || !personal) return row;
+    const participant = store.one("SELECT COALESCE(athlete_id,buyer_id) id FROM enrollments WHERE id=?",id);
+    return personal(participant.id) ? row : {...row,name:null,preferred:null};
+  };
   const slots = (enrollment) => store.all("SELECT * FROM training_slots WHERE enrollment_id=? ORDER BY weekday,start_min", enrollment);
   const editable = (id) => {
     const member = access(id);

@@ -133,7 +133,7 @@ test('live-test guest stays isolated while the second tester reaches the staging
   writeFileSync(join(dir, 'legal-drafts.json'), JSON.stringify({ format: 1, status: 'draft', version: 'fixture',
     documents: { offer: 'Договор', privacy: 'Политика', consent: 'Согласие' } }));
   Object.assign(process.env, { TELEGRAM_DEPLOY_CONTRACT: file, TELEGRAM_BOT_TOKEN: '123456:synthetic_test_token', TELEGRAM_BOT_USERNAME: 'MyCourseTestRoomBot', TELEGRAM_COURSE_MODE: 'learning', TELEGRAM_STATE_FILE: join(dir, 'offset.json'), COURSE_MEDIA_DIR: media, LEARNING_SECRET: 'a'.repeat(64), LEARNING_PAYMENT_MODE: 'paykeeper-live-test', PAYKEEPER_LIVE_TEST_CONFIRMED: '1', PAYKEEPER_LIVE_TEST_TELEGRAM_ID: '11', PAYKEEPER_LIVE_TEST_GUEST_ID: '22', PAYKEEPER_LIVE_TEST_SECOND_TESTER_ID: '54', LEARNING_OWNER_IDS: '54', PAYKEEPER_TERMINAL_MODE: 'live', PAYKEEPER_FISCAL_PROFILE: 'service_full_no_vat', PAYKEEPER_TERMINAL_URL: 'https://merchant.example/', PAYKEEPER_API_LOGIN: 'fixture', PAYKEEPER_API_PASSWORD: 'fixture' });
-  const controller = new AbortController(), recipients = []; let poll = 0, terminalCalls = 0, videoOpened = false, ownerPanel = false, confirm;
+  const controller = new AbortController(), recipients = []; let poll = 0, terminalCalls = 0, videoOpened = false, ownerPanel = false, confirm, step = 0;
   globalThis.fetch = async () => { terminalCalls++; throw Error('unexpected merchant request'); };
   const request = async (target, options) => {
     const method = new URL(target).pathname.split('/').pop(), body = typeof options.body === 'string' ? JSON.parse(options.body) : {};
@@ -145,7 +145,11 @@ test('live-test guest stays isolated while the second tester reaches the staging
       if (body.chat_id === 54) confirm = body.reply_markup?.inline_keyboard[0][0].callback_data;
       result = { message_id: 1 };
     }
-    else if (method === 'editMessageText' && body.chat_id === 54) ownerPanel = body.text.includes('Панель владельца');
+    else if (method === 'editMessageText' && body.chat_id === 54) {
+      step++;
+      confirm = body.reply_markup?.inline_keyboard[0][0].callback_data;
+      ownerPanel = body.text.includes('Панель владельца');
+    }
     else if (method === 'editMessageMedia') { videoOpened = true; result = { message_id: 1, has_protected_content: true }; }
     else if (method === 'getUpdates') {
       if (++poll === 1) result = [
@@ -159,6 +163,11 @@ test('live-test guest stays isolated while the second tester reaches the staging
       ];
       else if (poll === 2) { const deadline = Date.now() + 3000; while (recipients.length < 3 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5)); result = [{ update_id: 8, callback_query: { id: 'guest-callback', from: { id: 22 }, message: { message_id: 1, chat: { id: 22, type: 'private' }, has_protected_content: true }, data: 'demo' } },
         { update_id: 9, callback_query: { id: 'owner-callback', from: { id: 54 }, message: { message_id: 1, chat: { id: 54, type: 'private' } }, data: confirm } }]; }
+      else if (poll === 3 || poll === 4) {
+        const deadline = Date.now() + 2000;
+        while (step < poll - 2 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+        result = [{update_id: 7+poll, callback_query:{id:'owner-'+poll,from:{id:54},message:{message_id:1,chat:{id:54,type:'private'}},data:confirm}}];
+      }
       else { const deadline = Date.now() + 3000; while ((!videoOpened || !ownerPanel) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5)); controller.abort(); result = []; }
     }
     return new Response(JSON.stringify({ ok: true, result }), { headers: { 'content-type': 'application/json' } });

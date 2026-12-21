@@ -60,7 +60,7 @@ export function createSupport(store,{family,outbox,adminIds=new Set(),ownerIds=n
       if (tableExists("notification_preferences")) run("DELETE FROM notification_preferences WHERE account_id=?", subject);
       if (tableExists("decline_reasons")) run("DELETE FROM decline_reasons WHERE account_id=?", subject);
       if (tableExists("learning_forms")) run("DELETE FROM learning_forms WHERE account_id=?", subject);
-      for (const table of ["learning_address", "learning_rules_pending", "learning_rules_acceptance"]) {
+      for (const table of ["learning_address", "learning_rules_pending", "learning_rules_acceptance", "beta_choices", "beta_steps"]) {
         if (tableExists(table)) run(`DELETE FROM ${table} WHERE account_id=?`, subject);
       }
       if (tableExists("outbox_temporary_history")) run("DELETE FROM outbox_temporary_history WHERE recipient=?", subject);

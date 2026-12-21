@@ -2,7 +2,7 @@ import { invoiceNotice, receiptNotice, paymentNotice, grantNotice } from "./noti
 import { pendingText, checkErrorText } from "./notice-copy.mjs";
 import { createHash } from "node:crypto";
 import { openLearningStore } from "./store.mjs";
-import { createLearningDialog } from "./dialog.mjs";
+import { createLearningDialog, rulesText } from "./dialog.mjs";
 import { createOwner } from "./owner.mjs";
 import { createBetaLegalFlow } from "./legal.mjs";
 import { createGrants } from "./grants.mjs";
@@ -31,13 +31,14 @@ export function createLearningApplication(path, {
     const outbox = createOutbox(store, { authorizeReconciliation: id => support?.authorized(id, "orders") === true, excludedRecipient, allowedRecipients: liveTesterIds });
     const family = createFamily(store, { username, remindersEnabled, authorizeRepair: (id) => support?.authorized(id, "orders") });
     const grants = createGrants(store, { family, outbox, authorize: id => ownerIds.has(id) });
-    const profiles = createProfiles(store, family.access);
+    const betaLegal = createBetaLegalFlow(store, { legalDocuments, ownerIds, username, additionalTester, family, rulesText });
+    const profiles = createProfiles(store, family.access, betaLegal?.personal);
     const blocks = createBlocks(store, { access: family.access, media, remindersEnabled, profile: profiles.profile, enqueue: outbox.enqueue });
     const reminders = createReminders(store, { family, profiles, blocks, outbox, enabled: remindersEnabled, marketingEnabled: enabled, username });
     support = createSupport(store, { family, outbox, adminIds, ownerIds, legalDocuments, homeworkView: (id, blockId, enrollmentId) => {
       const member = family.access(id);
       if (!member || member.role === "locked" || (enrollmentId && member.id !== enrollmentId)) return;
-      if (["shared", "athlete"].includes(member.role) && !store.one("SELECT 1 FROM learning_rules_acceptance WHERE account_id=? AND enrollment_id=? AND version=1", id, member.id)) return;
+      if (["shared", "athlete"].includes(member.role) && !betaLegal?.rulesAccepted(id) && !store.one("SELECT 1 FROM learning_rules_acceptance WHERE account_id=? AND enrollment_id=? AND version=1", id, member.id)) return;
       return { enrollmentId: member.id, view: blocks.handle({ id, action: `homework:${blockId}` }) };
     } });
     const audience = createAudience(store, { family, authorize: support.authorized, enabled });
@@ -53,7 +54,6 @@ export function createLearningApplication(path, {
         outbox.enqueue({ key: `training-setup:${member.id}:${id}`, recipient: id, kind: "training-setup", dueAt: paidAt + 7 * day, expiresAt: paidAt + 8 * day, data: { enrollment_id: member.id } });
       }
     };
-    const betaLegal = createBetaLegalFlow(store, { legalDocuments, ownerIds, username, additionalTester });
     const payments = payment ? learningPaykeeper(store, payment, { onPurchase, canIssue: betaLegal?.canIssue ?? (additionalTester === undefined ? undefined : id => id !== additionalTester),
       onInvoice: (id, orderId) => {
         outbox.enqueue({ key: `payment-invoice:${orderId}`, recipient: id, kind: "payment-invoice", data: { order_id: orderId } });

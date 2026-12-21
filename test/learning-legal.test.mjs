@@ -26,10 +26,17 @@ function setup(t, environment, username = 'MyCourseTestRoomBot', options = {}) {
   return { app, temp, put, handle, load };
 }
 
-const consentText = 'Персональные данные\n\nДля продолжения ознакомьтесь с политикой обработки персональных данных и согласием на обработку персональных данных.';
-const offerText = 'Условия участия\n\nПеред оплатой ознакомьтесь с договором-офертой и подтвердите принятие его условий.';
+const consentText = 'Персональные данные\n\nОзнакомьтесь с политикой обработки персональных данных.';
+const offerText = /^Условия участия/;
 const confirm = view => buttons(view)[0].callback_data;
-const history = app => app.store.all('SELECT * FROM learning_beta_assent ORDER BY accepted_at, kind');
+const history = app => app.store.all('SELECT * FROM beta_choices ORDER BY decided_at,rowid');
+function register(handle, view) {
+  const profile = handle(confirm(view));
+  assert.match(profile.text,/Персонализация профиля/);
+  const rules = handle(confirm(profile));
+  assert.match(rules.text,/Как проходить курс/);
+  return handle(confirm(rules));
+}
 
 test('staging registration prompts before observing an account and never imports old mock flags', t => {
   const { app, put, handle } = setup(t, 'staging');
@@ -39,22 +46,22 @@ test('staging registration prompts before observing an account and never imports
     INSERT INTO learning_legal_beta VALUES (42,'old',7,1);`);
   const view = handle('start');
   assert.equal(view.text, consentText);
-  assert.deepEqual(buttons(view).map(b => b.text), ['Согласен']);
+  assert.deepEqual(buttons(view).map(b => b.text), ['Ознакомился с политикой']);
   assert.deepEqual(view.entities.map(entity => view.text.slice(entity.offset, entity.offset + entity.length)), [
-    'политикой обработки персональных данных', 'согласием на обработку персональных данных',
+    'политикой обработки персональных данных',
   ]);
   assert.deepEqual(view.link_preview_options, { is_disabled: true });
   assert.equal(app.store.account(42), undefined);
   assert.deepEqual(history(app), []);
-  const welcome = handle(confirm(view));
+  const welcome = register(handle,view);
   assert.match(welcome.text, /Психология в горных лыжах/);
   assert.ok(app.store.account(42));
-  assert.deepEqual(history(app).map(row => row.kind), ['consent']);
-  assert.ok(Number.isInteger(history(app)[0].accepted_at));
-  assert.match(history(app)[0].version, /^sha256:[a-f0-9]{64}$/);
+  assert.deepEqual(history(app).map(row => row.purpose), ['privacy','profile','rules']);
+  assert.ok(Number.isInteger(history(app)[0].decided_at));
+  assert.match(history(app)[0].revision, /^[a-f0-9]{64}$/);
   assert.notEqual(handle('start').text, consentText);
   handle(confirm(view));
-  assert.equal(history(app).length, 1);
+  assert.equal(history(app).length, 3);
 });
 
 test('the private documents command works before consent and links upload full protected files without assent', async t => {
@@ -104,36 +111,30 @@ test('the private documents command works before consent and links upload full p
   assert.equal(app.store.account(42), undefined);
 });
 
-test('checkout resumes exactly once after the independent offer acknowledgement', t => {
+test('offer is confirmed for the selected order only and stale revisions cannot issue payment', t => {
   const { app, put, handle } = setup(t, 'staging');
-  put({ ...draft, versions: { offer: 'offer-1', consent: 'privacy-1' } });
-  handle(confirm(handle('start')));
-  const terms = handle('checkout');
-  assert.equal(terms.text, offerText);
-  assert.deepEqual(buttons(terms).map(b => b.text), ['Принимаю условия']);
-  assert.deepEqual(terms.entities.map(entity => terms.text.slice(entity.offset, entity.offset + entity.length)), ['договором-офертой']);
-  assert.deepEqual(terms.link_preview_options, { is_disabled: true });
-  assert.equal(app.store.all('SELECT * FROM orders').length, 0);
-  assert.deepEqual(history(app).map(row => [row.kind, row.version]), [['consent', 'privacy-1']]);
-  assert.match(handle(confirm(terms), 43).text, /недоступны/);
-  handle(confirm(terms));
+  put({ ...draft, versions: { offer: 'offer-1' } });
+  register(handle,handle('start'));
+  handle('checkout');
   const order = app.store.pendingOrder(42);
   assert.ok(order);
-  assert.equal(history(app).find(row => row.kind === 'offer').version, 'offer-1');
-  handle(confirm(terms));
-  assert.equal(app.store.all('SELECT * FROM orders').length, 1);
-
-  put({ ...draft, version: '2026-12-17.2', versions: { offer: 'offer-2', consent: 'privacy-1' } });
-  assert.notEqual(handle('start').text, consentText);
-  const old = handle('buy-role:' + order.id + ':athlete');
-  assert.equal(old.text, offerText);
-  put({ ...draft, versions: { offer: 'offer-3', consent: 'privacy-1' } });
-  const refreshed = handle(confirm(old));
-  assert.equal(refreshed.text, offerText);
-  assert.equal(app.store.pendingOrder(42).buyer_role, null);
+  assert.equal(history(app).some(x=>x.purpose==='offer'),false);
+  handle('buy-role:' + order.id + ':athlete');
+  const terms = handle('pay-athlete:' + order.id);
+  assert.match(terms.text,offerText);
+  assert.deepEqual(buttons(terms).map(b=>b.text),['Подтверждаю условия','Отмена']);
+  assert.deepEqual(terms.entities.map(entity=>terms.text.slice(entity.offset,entity.offset+entity.length)),['договором-офертой']);
+  assert.equal(terms.link_preview_options.is_disabled,true);
+  assert.match(handle(confirm(terms),43).text,/устарело/);
+  put({ ...draft, versions: { offer:'offer-2' } });
+  const refreshed=handle(confirm(terms));
+  assert.match(refreshed.text,offerText);
+  assert.equal(history(app).some(x=>x.purpose==='offer'),false);
+  assert.equal(app.store.one('SELECT count(*) n FROM payments').n,0);
+  assert.match(handle(confirm(terms)).text,/устарело/);
   handle(confirm(refreshed));
-  assert.equal(app.store.pendingOrder(42).buyer_role, 'athlete');
-  assert.deepEqual(history(app).filter(row => row.kind === 'offer').map(row => row.version).sort(), ['offer-1', 'offer-3']);
+  assert.equal(history(app).filter(x=>x.purpose==='offer').length,1);
+  assert.equal(app.store.one('SELECT count(*) n FROM orders').n,1);
 });
 
 test('direct provider callbacks, a stale contact form and reserved invoice retries require current assent', async t => {
@@ -157,12 +158,12 @@ test('direct provider callbacks, a stale contact form and reserved invoice retri
   const old = 'provider-athlete:' + order.id + ':old';
   const registration = handle(old);
   assert.equal(registration.text, consentText);
-  assert.equal(handle(confirm(registration)).text, offerText);
+  assert.match(register(handle,registration).text, offerText);
   app.store.run("INSERT INTO learning_forms VALUES (42,'payment-contact',?,?)",
     JSON.stringify({ orderId: order.id, role: 'athlete' }), day + 120000);
   const stale = app.handle(42, 'input', 'fixture@example.invalid', privateChat(42));
-  assert.equal(stale.text, offerText);
-  assert.ok(!JSON.stringify(app.store.all('SELECT * FROM learning_beta_legal_pending')).includes('fixture@example.invalid'));
+  assert.match(stale.text, offerText);
+  assert.ok(!JSON.stringify(app.store.all('SELECT * FROM beta_steps')).includes('fixture@example.invalid'));
   assert.equal(app.store.all('SELECT * FROM learning_provider_invoices').length, 0);
   assert.match(handle(confirm(stale)).text, /Введите email или телефон для чека/);
   app.handle(42, 'input', 'fixture@example.invalid', privateChat(42));
@@ -177,7 +178,7 @@ test('direct provider callbacks, a stale contact form and reserved invoice retri
   assert.equal(created, 0);
   assert.equal(app.store.one('SELECT issue_attempted FROM learning_provider_invoices WHERE ref=?', before.ref).issue_attempted, 0);
   const retry = handle(old);
-  assert.equal(retry.text, offerText);
+  assert.match(retry.text, offerText);
   handle(confirm(retry));
   await app.payments.reconcile();
   assert.equal(created, 1);
@@ -193,12 +194,15 @@ test('direct free activation waits for offer assent and remains idempotent', t =
   const order = app.store.checkout(42, { code: 'LEGAL-FREE', buyerRole: 'athlete' });
   const activate = 'activate-athlete:' + order.id;
   const privacy = handle(activate);
-  const terms = handle(confirm(privacy));
-  assert.equal(terms.text, offerText);
+  const terms = register(handle,privacy);
+  assert.match(terms.text, offerText);
   assert.equal(app.store.account(42).deleted_at, null);
   assert.equal(app.store.all('SELECT * FROM enrollments').length, 0);
   assert.equal(app.store.all('SELECT * FROM payments').length, 0);
-  handle(confirm(terms));
+  const card=handle(confirm(terms));
+  assert.equal(target(card,/^activate-/), activate);
+  assert.equal(app.store.all('SELECT * FROM enrollments').length,0);
+  handle(activate);
   handle(activate);
   assert.equal(app.store.all('SELECT * FROM enrollments').length, 1);
   assert.equal(app.store.all('SELECT * FROM payments').length, 0);
@@ -214,7 +218,7 @@ test('existing paid access survives new versions and a separate consent only reo
   assert.notEqual(handle('course').text, consentText);
   assert.notEqual(handle('provider-athlete:' + order.id).text, offerText);
   assert.match(handle('start', 42, { chatType: 'group', chat: { id: 42, type: 'group' } }).text, /недоступны/);
-  handle(confirm(handle('start')));
+  register(handle,handle('start'));
   put({ ...draft, documents: { ...docs, offer: docs.offer + '\nПравка оферты.' } });
   assert.notEqual(handle('start').text, consentText);
   put({ ...draft, documents: { ...docs, privacy: docs.privacy + '\nПравка политики.' } });
@@ -288,14 +292,14 @@ test('two staging testers give separate assent and get separate fixed-amount inv
   for (const id of [42, 54]) {
     const registration = act(id, 'start');
     assert.equal(registration.text, consentText);
-    await act(id, confirm(registration));
-    const offer = act(id, 'checkout');
-    assert.equal(offer.text, offerText);
-    await act(id, confirm(offer));
+    register(action=>act(id,action),registration);
+    act(id,'checkout');
     const order = app.store.pendingOrder(id);
     assert.equal(order.amount, 10000);
     await act(id, 'buy-role:' + order.id + ':athlete');
-    const contact = await act(id, 'provider-athlete:' + order.id);
+    const offer = await act(id, 'provider-athlete:' + order.id);
+    assert.match(offer.text,offerText);
+    const contact = await act(id,confirm(offer));
     assert.match(contact.text, /Введите email или телефон для чека/);
     await act(id, 'input', 'fixture-' + id + '@example.invalid');
   }
@@ -320,7 +324,7 @@ test('traffic attribution waits for consent and remains fixed after registration
   const consent = app.handle(42, 'start', 'src_' + key, privateChat(42));
   assert.equal(consent.text, consentText);
   assert.equal(app.store.account(42), undefined);
-  handle(confirm(consent));
+  register(handle,consent);
   assert.equal(app.store.account(42).source, key);
   handle('start');
   assert.equal(app.store.account(42).source, key);

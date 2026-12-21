@@ -34,7 +34,7 @@ const errors = {
 };
 const roleNames = { athlete: "Спортсмен", parent: "Родитель" };
 const rulesVersion = 1;
-const rulesText = `Как проходить курс 🎿
+export const rulesText = `Как проходить курс 🎿
 
 В курсе шесть уроков. Каждый состоит из видео и практического задания.
 
@@ -298,14 +298,15 @@ export function createLearningDialog(store, {
       const beta = betaLegal?.route(id, action, input, context);
       if (beta?.resume) {
         ({ action, input } = beta.resume);
-        const next = betaLegal.route(id, action, input, context);
-        if (next) return next;
       } else if (beta) return beta;
       const isUpdate = Number.isSafeInteger(context.updateId);
       const user = context.user || {};
       const source = action === "start" && /^src_[a-z0-9_-]{1,48}$/i.test(input ?? "") ? input.slice(4) : undefined;
-      if (!action.startsWith("telegram:") && !["owner:previews", "owner:noop"].includes(action) && !action.startsWith("owner:preview:")) store.observe({ id, name: user.first_name ?
-        [user.first_name, user.last_name].filter(Boolean).join(" ") : undefined, username: user.username }, source);
+      const personal = betaLegal?.personal(id) !== false;
+      if (!action.startsWith("telegram:") && !["owner:previews", "owner:noop"].includes(action) && !action.startsWith("owner:preview:")) {
+        store.observe(personal ? { id, name: user.first_name ?
+          [user.first_name, user.last_name].filter(Boolean).join(" ") : undefined, username: user.username } : {id}, source);
+      }
       if (isUpdate && !store.run("INSERT OR IGNORE INTO learning_updates VALUES (?,?,?)", botId, context.updateId, store.now()).changes) {
         return action === "input" ? undefined : screen("Действие уже обработано. Откройте актуальный экран.", [menu]);
       }
@@ -317,11 +318,14 @@ export function createLearningDialog(store, {
       // Leaving a reply invalidates both the input target and its confirmation.
       if (['support-reply', 'support-confirm', 'support-ask', 'support-more'].includes(current?.kind) &&
           action !== 'input' && !action.startsWith('support-send:') && !action.startsWith('telegram:')) clear();
-      const args = { id, action, input, context, account: store.account(id), begin, clear,
+      const args = { id, action, input, context, betaLegal, account: store.account(id), begin, clear,
         form: current && { kind: current.kind, ...JSON.parse(current.data) } };
       try {
         const address = store.one("SELECT * FROM learning_address WHERE account_id=?", id);
-        if (action === "start" && (!input || source) && !address) {
+        if (betaLegal?.eligible(id) && (action === "child-start" || !personal)) {
+          store.run("INSERT OR IGNORE INTO learning_address VALUES(?,NULL,1)",id);
+        }
+        if (action === "start" && (!input || source) && !address && personal) {
           store.run("INSERT INTO learning_address(account_id,completed) VALUES(?,0)", id);
           begin("onboarding-name");
           return { text: welcome, persistent: true };
@@ -329,6 +333,11 @@ export function createLearningDialog(store, {
         if (action === "account-name") {
           begin("account-name");
           return screen("Как обращаться к вам?", [button("Назад", "settings")], [menu]);
+        }
+        if (!personal && (action === 'onboarding-skip' || (action === 'input' && address?.completed === 0))) {
+          store.run('UPDATE learning_address SET address=NULL,completed=1 WHERE account_id=?',id);
+          clear();
+          return base({ ...args, action:'start' });
         }
         if (action === "onboarding-skip" || (action === "input" && (["onboarding-name", "account-name"].includes(args.form?.kind) || address?.completed === 0))) {
           requireThat(["onboarding-name", "account-name"].includes(args.form?.kind) || address?.completed === 0, "Этот экран устарел. Откройте настройки заново.");
@@ -367,7 +376,7 @@ export function createLearningDialog(store, {
           args.action = pending.action;
         }
         if (/^(?:video|watch|homework|hw|finish|notes):/.test(args.action) && member && ["shared", "athlete"].includes(member.role) &&
-          !store.one("SELECT 1 FROM learning_rules_acceptance WHERE account_id=? AND enrollment_id=? AND version=?", id, member.id, rulesVersion)) {
+          !betaLegal?.rulesAccepted(id) && !store.one("SELECT 1 FROM learning_rules_acceptance WHERE account_id=? AND enrollment_id=? AND version=?", id, member.id, rulesVersion)) {
           store.run("INSERT INTO learning_rules_pending VALUES(?,?,?) ON CONFLICT(account_id) DO UPDATE SET enrollment_id=excluded.enrollment_id,action=excluded.action", id, member.id, args.action);
           return screen(rulesText, [button("Понятно, продолжить", "rules-accept", "primary")], [menu]);
         }
