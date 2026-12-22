@@ -1,3 +1,4 @@
+import { legalDocuments, grantSummary } from './helpers/progress-sharing.mjs';
 import test from "node:test";
 import assert from "node:assert/strict";
 import { openLearningStore } from "../src/learning/store.mjs";
@@ -14,7 +15,7 @@ function setup(t) {
   const store = openLearningStore(":memory:", { secret: "fixture", now: () => now });
   t.after(() => store.close());
   const outbox = createOutbox(store);
-  const family = createFamily(store, { username: "FixtureBot" });
+  const family = createFamily(store, { legalDocuments, username: "FixtureBot" });
   const profiles = createProfiles(store, family.access);
   const media = new Map(store.config.lessons.map(({ clip }) => [clip, {}]));
   const blocks = createBlocks(store, { access: family.access, media, profile: profiles.profile, enqueue: outbox.enqueue });
@@ -258,6 +259,7 @@ test('habit yields to a training reminder on the same day', async t => {
 function connectParent({family}) {
   const invite=family.createInvite(1), request=family.request(2,invite.token);
   family.verify(1,invite.id,request.code); family.confirm(1,request.id,request.version);
+  grantSummary(family,2);
 }
 
 test('parent receives combined weekly and inactivity report without personal content', async t => {

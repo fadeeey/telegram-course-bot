@@ -4,7 +4,7 @@ const courseMachine = machines.find(machine => machine.id === 'course');
 import { button, course, help, menu, migrate, requireThat, rules as rulesButton, screen } from './ui.mjs';
 import { showDate, showRemaining } from './time.mjs';
 
-export function createBlocks(store, { remindersEnabled = false, access, media = new Map(), profile = () => undefined, enqueue = () => {} }) {
+export function createBlocks(store, { remindersEnabled = false, access, sharing, media = new Map(), profile = () => undefined, enqueue = () => {} }) {
   const { one, run, tx, now } = store;
   const catalogFor = (member) => store.curriculum(member.id).lessons;
   migrate(store, 'blocks-1', `CREATE TABLE block_progress(
@@ -66,12 +66,20 @@ export function createBlocks(store, { remindersEnabled = false, access, media = 
   const editable = id => { const a=member(id);requireThat(['shared','athlete'].includes(a.role),'Родительская библиотека доступна только для чтения.');return a; };
   const lessonFor = (member,blockId) => {const l=catalogFor(member).find(l=>l.id===blockId);requireThat(l,'Блок не найден. Откройте актуальный список.');return l;};
   const row = (eid,bid) => one('SELECT * FROM block_progress WHERE enrollment_id=? AND block_id=?',eid,bid);
-  function stepsFor(a){const lessons=catalogFor(a);return lessons.map((l,index)=>{
+  function stepsFor(a){const lessons=catalogFor(a);
+    const parent=a.role==='parent';
+    if (a.role==='locked' || (parent && !sharing?.canView(a.buyer_role==='parent'?a.buyer_id:a.parent_id)))
+      return lessons.map(({id,title})=>({id,title,state:'library'}));
+    return lessons.map((l,index)=>{
     const p=row(a.id,l.id)??{};const prev=index?row(a.id,lessons[index-1].id):null;
     const state=courseMachine.select({progress:p,previous:prev,index,now:now()});
+    if(parent) return {id:l.id,title:l.title,state:['completed','locked'].includes(state)?state:'available',
+      homework_status:p.homework_status,opens_at:state==='locked'?p.opens_at:null};
     return {...p,id:l.id,title:l.title,opens_at:p.opens_at??null,state};
   });}
-  function overview(id){const a=access(id);if(!a)return;const steps=stepsFor(a);const current=steps.find(s=>s.state!=='completed');return {enrollment_id:a.id,role:a.role,status:a.role==='locked'?'locked':!current?'completed':current.state==='locked'?'pause':'active',current:current?.id??null,opens_at:current?.opens_at??null,completed:steps.filter(s=>s.state==='completed').length,steps};}
+  function overview(id){const a=access(id);if(!a)return;const steps=stepsFor(a);
+    if(steps[0]?.state==='library')return {enrollment_id:a.id,role:a.role,status:a.role==='locked'?'locked':'library',steps};
+    const current=steps.find(s=>s.state!=='completed');return {enrollment_id:a.id,role:a.role,status:a.role==='locked'?'locked':!current?'completed':current.state==='locked'?'pause':'active',current:current?.id??null,opens_at:current?.opens_at??null,completed:steps.filter(s=>s.state==='completed').length,steps};}
   function progress(id,bid){const a=member(id);lessonFor(a,bid);return stepsFor(a).find(s=>s.id===bid);}
   function available(id,bid,write=false){const a=write?editable(id):member(id);const l=lessonFor(a,bid);const p=stepsFor(a).find(s=>s.id===bid);requireThat(a.role==='parent' || p.state!=='locked','Блок пока закрыт. Сначала завершите предыдущий и дождитесь даты открытия.');return {a,l,p};}
   function transition(operation,p,message) { const result=courseMachine.transition(operation,p); requireThat(result.allowed,message); return result.transition; }
@@ -117,12 +125,13 @@ export function createBlocks(store, { remindersEnabled = false, access, media = 
       clear?.();
       const state=overview(id),lessons=catalogFor(a),rows=[];if(a.role==='athlete'&&!a.reviewed)rows.push([button('Проверить профиль и расписание','profile'),button('Всё верно','family-reviewed')]);
       rows.push([button(a.role==='parent'||state.status==='completed'||state.status==='pause'?'📚 Блоки курса':'▶️ Продолжить',a.role==='parent'||state.status==='completed'||state.status==='pause'?'blocks':`block:${state.current}`,'primary')]);
+      if(state.status==='library')return screen('Главная\n\nБиблиотека родителя. Доступны все материалы курса. Сводка и уведомления о прогрессе закрыты.',...rows,[button('⚙️ Настройки','settings'),help]);
       const current=state.steps.find(s=>s.id===state.current);
       const remaining=state.status==='pause'&&state.opens_at!=null?(a.role==='parent'?'\nДля спортсмена следующий блок откроется ':'\nСледующий блок откроется ')+showDate(state.opens_at,profile(a.id)?.zone??store.config.zone)+'. Осталось '+showRemaining(state.opens_at-now())+'.':current?.watched_at!=null && a.role!=='parent'?'\nПосле выполнения задания следующий блок откроется не раньше '+showDate(current.watched_at+store.curriculum(a.id).pauseMs,profile(a.id)?.zone??store.config.zone)+'.':'';
       const statuses={done:'выполнено',later:'позже',partial:'частично',difficulty:'есть сложность'};
       const assignmentSummary=a.role==='parent'?'\n\nЗадания:\n'+state.steps.map((step,i)=>`${i+1}. ${step.title}: ${statuses[step.homework_status]??'не отмечено'}`).join('\n'):'';
       const parentSummary=(current?`\nТекущий блок: ${state.steps.indexOf(current)+1}. ${current.title}.`:'\nКурс завершён. Все материалы остаются доступны.');
-      return screen(`Главная\n\nЗавершено блоков: ${state.completed} из ${lessons.length}.`+parentSummary+remaining+assignmentSummary+(a.role==='parent'?'\nУ спортсмена общий профиль и прогресс.':'')+(remindersEnabled && a.role==='athlete' && !a.reviewed?'\n\nУчебные уведомления включены по умолчанию. Их можно настроить или выключить в настройках.':''),...rows,...(rows.some(row=>row.some(b=>b.callback_data==='blocks'))?[]:[[button('📚 Блоки курса','blocks')]]),[button('⚙️ Настройки','settings'),help]);
+      return screen(`Главная\n\nЗавершено блоков: ${state.completed} из ${lessons.length}.`+parentSummary+remaining+assignmentSummary+(a.role==='parent'?'\nСводка доступна только для просмотра.':'')+(remindersEnabled && a.role==='athlete' && !a.reviewed?'\n\nУчебные уведомления включены по умолчанию. Их можно настроить или выключить в настройках.':''),...rows,...(rows.some(row=>row.some(b=>b.callback_data==='blocks'))?[]:[[button('📚 Блоки курса','blocks')]]),[button('⚙️ Настройки','settings'),help]);
     }
     if(action==='blocks'){const memberView=member(id);return screen('Блоки курса',...overview(id).steps.map(s=>[button(`${s.state==='locked'&&memberView.role!=='parent'?'🔒 ':s.state==='completed'?'✓ ':''}${s.title}`,`block:${s.id}`)]),[button('← Назад','course')],[help]);}
     const [op,bid,status]=action.split(':');if(!['block','video','watch','homework','hw','finish','notes'].includes(op))return;

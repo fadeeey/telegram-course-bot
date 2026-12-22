@@ -15,21 +15,23 @@ export function createParentNotifications(store, { family, profiles, outbox, qui
     id TEXT PRIMARY KEY, account_id INTEGER NOT NULL, enrollment_id TEXT NOT NULL, link_event TEXT NOT NULL,
     kind TEXT NOT NULL, occurred_at INTEGER NOT NULL, state TEXT NOT NULL
   ) STRICT; CREATE INDEX parent_notification_pending ON parent_notification_events(account_id,enrollment_id,link_event,state);`);
-  const linkFor = enrollment => store.one("SELECT id,created_at FROM events WHERE type='family_connected' AND json_extract(data,'$.enrollment_id')=? ORDER BY rowid DESC LIMIT 1", enrollment);
+  migrate(store, 'parent-notifications-consent-1', `
+    UPDATE parent_notification_events SET state='discarded' WHERE state='pending';
+    UPDATE outbox SET status='cancelled' WHERE kind IN ('parent-progress','parent-report') AND status='pending';
+  `);
   function access(id) {
     const a=family.access(id);
-    if (a?.role!=='parent' || !family.activeEnrollment(a.id)) return;
-    const link=linkFor(a.id);
-    const athlete=a.buyer_role==='athlete'?a.buyer_id:a.athlete_id;
-    if (!link || athlete==null || family.access(athlete)?.role!=='athlete' || family.access(athlete)?.id!==a.id) return;
-    return {a,link,athlete};
+    if (a?.role!=='parent') return;
+    const permission=family.sharing?.state(id);
+    if (!permission?.allowed || permission.parentId!==id || permission.enrollmentId!==a.id) return;
+    return {a,link:{id:permission.decisionId,created_at:permission.decidedAt},athlete:permission.athleteId};
   }
   function preferences(id, member=access(id)) {
-    requireThat(member, 'Уведомления доступны подключённому родителю.');
+    requireThat(member, 'Уведомления о прогрессе доступны только с разрешения спортсмена.');
     const {a,link}=member;
     store.run(`INSERT INTO parent_notification_preferences VALUES (?,?,?,?,1,'[]',?,?)
       ON CONFLICT(account_id,enrollment_id) DO UPDATE SET baseline=CASE WHEN link_event<>excluded.link_event THEN excluded.baseline ELSE baseline END,link_event=excluded.link_event`,
-      id,a.id,link.id,store.now(),store.config.quietStart,store.config.quietEnd);
+      id,a.id,link.id,link.created_at,store.config.quietStart,store.config.quietEnd);
     return store.one('SELECT * FROM parent_notification_preferences WHERE account_id=? AND enrollment_id=?',id,a.id);
   }
   function types(member,p,now) {

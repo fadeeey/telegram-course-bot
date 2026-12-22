@@ -1,3 +1,4 @@
+import { legalDocuments, grantSummary } from './helpers/progress-sharing.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createLearningApplication } from '../src/learning/app.mjs';
@@ -5,12 +6,13 @@ import { openNavigation, telegramDialog } from '../src/telegram.mjs';
 import { releaseMedia } from '../src/release-media.mjs';
 
 test('parent opens and changes notification settings through Telegram callbacks after linking', async t => {
-  const media=releaseMedia(undefined,true), app=createLearningApplication(':memory:',{secret:'fixture',username:'FixtureBot',media,enabled:true});
+  const media=releaseMedia(undefined,true), app=createLearningApplication(':memory:',{legalDocuments,secret:'fixture',username:'FixtureBot',media,enabled:true});
   const navigation=openNavigation(':memory:',5); t.after(()=>{navigation.close();app.close();});
   for(const id of [1,2]) app.store.observe({id});
   const member=app.store.pay(1,app.store.checkout(1,{buyerRole:'parent'}).id);
   const inv=app.family.createInvite(1), req=app.family.request(2,inv.token);
   app.family.verify(1,inv.id,req.code); app.family.confirm(1,req.id,req.version);
+  grantSummary(app.family,2);
   app.store.event('homework_status',2,{block_id:'lesson-1',status:'difficulty',answer:'секретный личный ответ'});
   let visible, lastAnswer;
   const call=async(method,body)=>{

@@ -285,11 +285,11 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
     const ownsParentOrder = store.one("SELECT id FROM orders WHERE buyer_id=? AND buyer_role='parent' LIMIT 1", id);
     return screen("Настройки", [button("Как обращаться к вам", "account-name"), button("Мои данные", "support-settings-data")], ["athlete", "shared"].includes(access?.role) && [profileButton, trainingButton],
       ["athlete", "shared"].includes(access?.role) && [prefsButton, habitButton],
-      access?.role === "parent" && [button("🔔 Уведомления родителю", "parent-notifications")],
+      access?.role === "parent" && family.sharing?.canView(id) && [button("🔔 Уведомления родителю", "parent-notifications")],
       !access && user?.audience === "athlete" && store.purchaseEligibility(id) === "available" && [buy],
       !access && user?.audience === "adult" && ((marketingEnabled && purchaseReminderSeries) || user.marketing) && [button(user.marketing ? "Отключить напоминания о курсе" : "Напомнить о курсе", user.marketing ? "marketing:off" : "marketing:ask")],
       ownsParentOrder && [button("Мой заказ", "my-order")],
-      access && (access.role === "parent" || access.buyer_id === id) && access.role !== "locked" && [button("👨‍👩‍👧 Семейный доступ", "family")],
+      access && (access.role === "parent" || access.buyer_id === id || (access.role === "athlete" && family.sharing?.state(id))) && access.role !== "locked" && [button("👨‍👩‍👧 Семейный доступ", "family")],
       [button("📚 О курсе и документы", "settings-course")], [menu]);
   }
   function prefs(id) {

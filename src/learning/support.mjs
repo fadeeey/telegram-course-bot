@@ -56,6 +56,7 @@ export function createSupport(store,{family,outbox,adminIds=new Set(),ownerIds=n
       run("DELETE FROM support_tickets WHERE author_id=?", subject);
       run("DELETE FROM events WHERE account_id=?", subject);
       run("DELETE FROM promo_attempts WHERE buyer_id=?", subject);
+      if (tableExists("progress_decisions")) run("DELETE FROM progress_decisions WHERE athlete_id=? OR parent_id=?",subject,subject);
       if (tableExists("family_requests")) run("DELETE FROM family_requests WHERE account_id=?", subject);
       if (tableExists("notification_preferences")) run("DELETE FROM notification_preferences WHERE account_id=?", subject);
       if (tableExists("decline_reasons")) run("DELETE FROM decline_reasons WHERE account_id=?", subject);

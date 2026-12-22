@@ -28,12 +28,17 @@ export function createLearningApplication(path, {
     const liveTesterIds = liveTest ? new Set([payment.allowedOwner]) : undefined;
     if (additionalTester !== undefined) liveTesterIds.add(additionalTester);
     const allowed = id => !liveTesterIds || liveTesterIds.has(id);
-    const outbox = createOutbox(store, { authorizeReconciliation: id => support?.authorized(id, "orders") === true, excludedRecipient, allowedRecipients: liveTesterIds });
-    const family = createFamily(store, { username, remindersEnabled, authorizeRepair: (id) => support?.authorized(id, "orders") });
+    const outbox = createOutbox(store, {
+      canSendParent: (id,data) => {
+        const grant=family.sharing.state(id);
+        return grant?.allowed && grant.parentId===id && grant.enrollmentId===data.enrollment_id && grant.decisionId===data.link_event;
+      },
+      authorizeReconciliation: id => support?.authorized(id, "orders") === true, excludedRecipient, allowedRecipients: liveTesterIds });
+    const family = createFamily(store, { username, legalDocuments, remindersEnabled, authorizeRepair: (id) => support?.authorized(id, "orders") });
     const grants = createGrants(store, { family, outbox, authorize: id => ownerIds.has(id) });
     const betaLegal = createBetaLegalFlow(store, { legalDocuments, ownerIds, username, additionalTester, family, rulesText, outbox, wake: () => wakeOutbox() });
     const profiles = createProfiles(store, family.access, betaLegal?.personal);
-    const blocks = createBlocks(store, { access: family.access, media, remindersEnabled, profile: profiles.profile, enqueue: outbox.enqueue });
+    const blocks = createBlocks(store, { sharing: family.sharing, access: family.access, media, remindersEnabled, profile: profiles.profile, enqueue: outbox.enqueue });
     const reminders = createReminders(store, { family, profiles, blocks, outbox, enabled: remindersEnabled, marketingEnabled: enabled, username });
     support = createSupport(store, { family, outbox, adminIds, ownerIds, legalDocuments, homeworkView: (id, blockId, enrollmentId) => {
       const member = family.access(id);

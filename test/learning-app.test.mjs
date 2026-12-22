@@ -175,7 +175,7 @@ test("спортсмен покупает себе и подключает ро�
   assert.equal(app.family.access(41).role, "athlete");
   assert.equal(app.family.access(42).role, "parent");
   assert.equal(app.family.access(42).id, app.family.access(41).id);
-  assert.match(flow(42, "course").text, /1 из 6[\s\S]*общий профиль/);
+  assert.match(flow(42, "course").text, /Библиотека родителя[\s\S]*закрыты/);
   assert.match(flow(42, "family").text, /Вы подключены как родитель/);
   assert.equal(flow(42, "video:lesson-6").clip, "lesson-6");
   assert.equal(flow(41, "video:lesson-6").clip, undefined);
