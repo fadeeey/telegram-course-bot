@@ -6,7 +6,7 @@ const deliveryMachine = machines.find(machine => machine.id === "delivery");
 const transition = (from,to) => { const selected=deliveryMachine.transition(from,to); if (!selected) throw new Error("Недопустимый переход очереди."); return selected; };
 const priorities = { reply: 0, "family-review": 0, "grant-open": 0, payment: 0, "payment-invoice": 0, "payment-receipt": 0, "block-open": 1, "training-setup": 1, training: 3, homework: 3, habit: 3, checkin: 3, "parent-report": 3, "parent-progress": 3, marketing: 4 };
 
-export function createOutbox(store, { authorizeReconciliation = () => false, excludedRecipient, allowedRecipients } = {}) {
+export function createOutbox(store, { authorizeReconciliation = () => false, canSendParent, excludedRecipient, allowedRecipients } = {}) {
   migrate(store, "outbox-1", `
     CREATE TABLE outbox (
       key TEXT PRIMARY KEY, recipient INTEGER NOT NULL, kind TEXT NOT NULL, priority INTEGER NOT NULL,
@@ -90,6 +90,9 @@ export function createOutbox(store, { authorizeReconciliation = () => false, exc
         if (recipient === excludedRecipient) { deferPreview(job, recipient); continue; }
         if (suppressed(recipient)) { finish(job, "cancelled"); continue; }
         if (notice.dueAt > store.now()) { move(job, notice.dueAt, recipient); continue; }
+        if (canSendParent && ["parent-progress","parent-report"].includes(job.kind) && !canSendParent(recipient,job.data)) {
+          finish(job, "cancelled"); continue;
+        }
         if (blocked(recipient)) { finish(job, "undeliverable"); continue; }
         try {
           const sent = await call("sendMessage", { chat_id: recipient, text: notice.text, reply_markup: notice.reply_markup, ...(job.kind === "family-review" ? {link_preview_options:{is_disabled:true}} : {}), protect_content: true });

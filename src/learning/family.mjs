@@ -1,8 +1,9 @@
+import { createProgressSharing } from './progress-sharing.mjs';
 import { machines } from '../architecture/contracts.mjs';
 import { randomBytes, randomInt, randomUUID, createHmac, timingSafeEqual } from 'node:crypto';
 import { button, screen, menu, course, migrate, requireThat } from './ui.mjs';
 
-export function createFamily(store, { username = '', remindersEnabled = false, authorizeRepair = () => false } = {}) {
+export function createFamily(store, { username = '', legalDocuments, remindersEnabled = false, authorizeRepair = () => false } = {}) {
   const { one, run, all, tx, now } = store;
   const hmac = value => createHmac('sha256', store.secret).update(value).digest('hex');
   migrate(store, 'family-1', `
@@ -137,6 +138,7 @@ export function createFamily(store, { username = '', remindersEnabled = false, a
   }
   function repair(enrollmentId,{actorId,restoreShared=false}={}){return tx(()=>{
     requireThat(authorizeRepair(actorId)===true,'Недостаточно прав для исправления привязки.');const e=one('SELECT * FROM enrollments WHERE id=?',enrollmentId);requireThat(e,'Участник не найден.');
+    sharing.retire(e.id);
     run('DELETE FROM family_links WHERE enrollment_id=?',e.id);if(self(e)) run('UPDATE enrollments SET parent_id=NULL WHERE id=?',e.id);
     else { run('UPDATE enrollments SET athlete_id=NULL,shared_locked=? WHERE id=?',restoreShared?0:1,e.id); if (restoreShared) run("INSERT INTO family_choices VALUES(?,'shared') ON CONFLICT(enrollment_id) DO UPDATE SET mode='shared'", e.id); }
     moveInvites(e.id,'revoked',actorId);moveRequests(e.id,null,actorId);
@@ -145,6 +147,7 @@ export function createFamily(store, { username = '', remindersEnabled = false, a
   function revokeGrantLinks(enrollment, actorId) {
     moveInvites(enrollment.id,'revoked',actorId,true);
     moveRequests(enrollment.id,null,actorId);
+    sharing.retire(enrollment.id);
     run('DELETE FROM family_links WHERE enrollment_id=?',enrollment.id);
     if (self(enrollment)) run('UPDATE enrollments SET parent_id=NULL WHERE id=?',enrollment.id);
     else run('UPDATE enrollments SET athlete_id=NULL WHERE id=?',enrollment.id);
@@ -197,5 +200,6 @@ export function createFamily(store, { username = '', remindersEnabled = false, a
     if(action.startsWith('family-confirm:')){const [,rid,v]=action.split(':');const a=confirm(id,rid,v);return screen(a.role==='parent'?'Родитель подключён. Ему доступен просмотр курса и прогресса.':'Спортсмен подключён. Ему доступны общий профиль и сохранённый прогресс, вам — библиотека всех шести блоков.'+(remindersEnabled?' Учебные уведомления включены по умолчанию; их можно настроить или выключить в настройках.':''),[menu]);}
     if(action==='family-reviewed'){review(id);return screen('Профиль проверен.',[menu]);}
   }
-  return {handle,access,connectRequest,closeRequest,invitationById,invitationByToken,invitationAvailable,activeEnrollment,initializeChoice,choose,revokeGrantLinks,hasInviteHistory,createInvite,request,reissue,verify,confirm,repair,review};
+  const sharing = createProgressSharing(store, access, legalDocuments);
+  return {sharing,handle,access,connectRequest,closeRequest,invitationById,invitationByToken,invitationAvailable,activeEnrollment,initializeChoice,choose,revokeGrantLinks,hasInviteHistory,createInvite,request,reissue,verify,confirm,repair,review};
 }
