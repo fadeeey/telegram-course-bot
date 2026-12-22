@@ -156,7 +156,7 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
     privacy: digest(['privacy', bundle.documents.privacy]),
     profile: digest(['profile', section(bundle, 1)]),
     rules: digest(['rules', rulesText]),
-    family: digest(['family-review-v1', section(bundle, 2)]),
+    'family-seat': digest(['family-seat-v1',bundle.documents.privacy]),
     offer: digest(['offer', bundle.versions?.offer, bundle.documents.offer]),
   });
   const choice = (id, purpose, rev, scope = '') => store.one(
@@ -171,12 +171,12 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
       const bundle=legalDocuments();
       if (!eligible(guest) || !eligible(invite.buyer_id) || bundle?.status !== 'draft') return;
       const rev=revisions(bundle);
-      if ((revision && revision !== rev.family) || !ready(guest,rev) || choice(invite.buyer_id,'privacy',rev)!==1 ||
-          choice(guest,'family',rev,familyScope(invite,guest)) !== 1) return;
-      return rev.family;
+      if ((revision && revision !== rev['family-seat']) || !ready(guest,rev) || choice(invite.buyer_id,'privacy',rev)!==1 ||
+          choice(guest,'family-seat',rev,familyScope(invite,guest)) !== 1) return;
+      return rev['family-seat'];
     },
     accept(invite,guest,revision) {
-      store.run("INSERT OR REPLACE INTO beta_choices VALUES(?,'family',?,?,1,?)",invite.buyer_id,familyScope(invite,guest),revision,store.now());
+      store.run("INSERT OR REPLACE INTO beta_choices VALUES(?,'family-seat',?,?,1,?)",invite.buyer_id,familyScope(invite,guest),revision,store.now());
     },
   });
   function canIssue(id) {
@@ -281,17 +281,17 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
     const required = [firstName ? 'profile' : 'privacy'];
     if (modifying) required.push('profile');
     if (action === 'child-start' || action === 'demo' || action === 'demo:about') required.push('rules');
-    if (invitation) required.push('family');
+    if (invitation) required.push('family-seat');
     if (order) required.push('offer');
     for (const purpose of required) {
-      const target = ['family','offer'].includes(purpose) ? scope : '';
+      const target = ['family-seat','offer'].includes(purpose) ? scope : '';
       const previous = choice(id,purpose,rev,target);
       if (previous) continue;
       const revision = digest(firstName ? [purpose,rev.profile,rev.privacy,action] : [purpose,rev[purpose],target,action]);
       if (step?.purpose === purpose && step.revision === revision) {
         const yes = mark[1] === 'confirm';
         if (!yes && purpose !== 'profile') {
-          return screen(purpose === 'family' ? 'Семейная связь не создана.' : 'Действие отменено.',[button('На главную','start')]);
+          return screen(purpose === 'family-seat' ? 'Семейная связь не создана.' : 'Действие отменено.',[button('На главную','start')]);
         }
         store.run('INSERT OR REPLACE INTO beta_choices VALUES(?,?,?,?,?,?)',id,purpose,target,rev[purpose],Number(yes),store.now());
         // The policy was presented alongside the choice. Neither link grants permission.
@@ -323,9 +323,9 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
       } else if (purpose === 'rules') {
         text = rulesText;
         confirm = 'Принимаю правила курса';
-      } else if (purpose === 'family') {
+      } else if (purpose === 'family-seat') {
         text = reviews.prompt(invitation);
-        links = {consent:'Подробнее'};
+        links = {privacy:'Подробнее'};
         confirm = 'Принять приглашение';
         decline = 'Отклонить';
       } else {

@@ -1,7 +1,10 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { button, menu, migrate, screen } from './ui.mjs';
 
-const disclosure = 'общий профиль и прогресс, включая ранее пройденные материалы, статусы заданий, отметки о привычках, даты и время этих действий. Переписка с поддержкой и платёжные контакты останутся закрытыми.';
+import { linkedSummary } from './family-progress-ui.mjs';
+const disclosure = 'После подключения спортсмену будут доступны занятия, родителю — библиотека всех шести блоков. Сводка и уведомления о прогрессе останутся закрытыми.';
+const declaration = action => 'Нажимая «'+action+'», вы заявляете, что вы родитель или иной законный представитель спортсмена. Сверка аккаунта не подтверждает полномочия представителя.';
+const requestLabel = rid => 'Заявка № '+rid.slice(0,8).toUpperCase();
 const unavailable = () => screen('Приглашение больше недоступно. Попросите покупателя прислать новую ссылку.', [menu]);
 const key = rid => 'family-review:' + rid;
 const decision = (text, action) => [{text, callback_data: 'beta-family:' + action}];
@@ -25,8 +28,9 @@ export function createBetaFamily(store, {family, outbox, wake, label, check, acc
     const role = invite.role === 'parent' ? 'спортсмен' : 'родитель';
     return 'Приглашение на курс ' + title + '\n' + label(invite.id) +
       '\n\nПокупатель — ' + role + '. Сверьте номер приглашения с тем, кто прислал ссылку.' +
-      '\n\nПринимая приглашение, вы разрешаете показать этому покупателю ваше имя и Telegram ID для проверки. После его подтверждения ему откроются ' +
-      disclosure + '\n\nПодробнее';
+      '\n\nПосле принятия покупатель увидит в личной заявке ваши имя и фамилию из Telegram при наличии, Telegram ID и роль для сверки аккаунта.' +
+      (invite.role==='parent'?'\n\n'+declaration('Принять приглашение'):'') +
+      '\n\n' + disclosure + '\n\nПодробнее';
   }
 
   function valid(r) {
@@ -38,7 +42,7 @@ export function createBetaFamily(store, {family, outbox, wake, label, check, acc
     return invite;
   }
   const lookup = 'SELECT r.*,b.nonce,b.revision FROM family_requests r JOIN beta_family_reviews b ON b.request_id=r.id WHERE ';
-  const pending = rid => screen('Приглашение принято. Доступ откроется, когда покупатель подтвердит подключение.',
+  const pending = rid => screen(requestLabel(rid)+'\n\nПриглашение принято. Сверьте номер заявки с покупателем лично. Доступ откроется, когда покупатель подтвердит подключение.',
     decision('Отменить заявку','cancel:' + rid), [menu]);
 
   function submit(id,inviteId,context) {
@@ -56,7 +60,9 @@ export function createBetaFamily(store, {family, outbox, wake, label, check, acc
     }
     // A forwarded link may receive multiple requests, but never an unbounded stream of alerts.
     if (one('SELECT count(*) n FROM family_requests WHERE invite_id=?',invite.id).n >= 3) return unavailable();
-    const rid=randomUUID();
+    let rid;
+    do { rid=randomUUID(); }
+    while (one("SELECT 1 FROM family_requests WHERE invite_id=? AND substr(id,1,8)=?",invite.id,rid.slice(0,8)));
     run("INSERT INTO family_requests(id,invite_id,account_id,code_hash,expires_at,version,status) VALUES(?,?,?,'',?,1,'pending')",
       rid,invite.id,id,invite.expires_at);
     run('INSERT INTO beta_family_reviews VALUES(?,?,?)',rid,randomBytes(12).toString('hex'),revision);
@@ -76,10 +82,11 @@ export function createBetaFamily(store, {family, outbox, wake, label, check, acc
     if (!invite || invite.buyer_id !== job.recipient) return;
     const name=one('SELECT name FROM beta_guest_names WHERE request_id=?',rid)?.name || 'Имя не указано';
     const role=invite.role==='parent'?'родитель':'спортсмен';
-    return {text:'Заявка на курс ' + title + '\n' + label(invite.id) +
+    return {text:'Заявка на курс ' + title + '\n' + label(invite.id) + '\n' + requestLabel(r.id) +
       '\n\nПроверьте аккаунт «' + name + '» (Telegram ID: ' + r.account_id + '). Роль: ' + role + '.' +
-      '\n\nПодтверждая связь, вы разрешаете открыть этому участнику ' + disclosure +
-      '\n\nЕсли вы не узнаёте участника, отклоните заявку.',
+      (invite.role==='athlete'?'\n\n'+declaration('Подтвердить'):'') +
+      '\n\n' + disclosure +
+      '\n\nСверьте номер заявки с участником лично. Если вы не узнаёте аккаунт, отклоните заявку.',
       reply_markup:{inline_keyboard:[decision('Подтвердить','yes:'+r.nonce),decision('Отклонить','no:'+r.nonce)]}};
   }
 
@@ -107,8 +114,7 @@ export function createBetaFamily(store, {family, outbox, wake, label, check, acc
     }
     const member=family.connectRequest(id,r);
     accept(invite,r.account_id,r.revision);
-    return screen(member.role==='parent'?'Родитель подключён. Ему доступен просмотр курса и прогресса.':
-      'Спортсмен подключён. Ему доступны общий профиль и сохранённый прогресс, вам — библиотека всех шести блоков.',[menu]);
+    return screen(linkedSummary(member.role),[menu]);
   }
   return {prompt,submit,prepare,act,isNotice,unavailable};
 }

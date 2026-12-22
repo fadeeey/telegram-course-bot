@@ -1,3 +1,4 @@
+import { parentDeclaration } from "./family-progress-ui.mjs";
 import { purchaseReminderSeries } from "./purchase-reminders.mjs";
 import { blockAnnouncement } from "./notice-copy.mjs";
 import { learningLessons } from "./config.mjs";
@@ -53,7 +54,7 @@ export const rulesText = `Как проходить курс 🎿
 export function purchaseCompleteScreen(store, member, remindersEnabled = false) {
   const reminder = remindersEnabled ? "\n\nУчебные уведомления включены по умолчанию. Их можно настроить или выключить в настройках." : "";
   if (member.buyer_role === 'parent' && (!store.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='family_links'") || !store.one('SELECT 1 FROM family_links WHERE enrollment_id=? AND active=1',member.id))) {
-    return screen("Выберите, как проходить курс. Если пригласите спортсмена позже, он продолжит с сохранённого общего прогресса. При приглашении вам будут доступны для чтения все шесть блоков." + reminder,
+    return screen("Выберите, как проходить курс. Если пригласите спортсмена позже, он продолжит с сохранённого места. Вам будет доступна библиотека всех шести блоков.\n\n" + parentDeclaration,
       [button('📱 Вместе на этом телефоне','family-choose:shared','primary')],
       [button('👤 Пригласить спортсмена','family-choose:invite')], [button('📚 Открыть курс','course')], [button('✨ Как получить максимум','course-tips')], [menu]);
   }

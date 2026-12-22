@@ -10,7 +10,7 @@ const keyboard = view => view.reply_markup.inline_keyboard.flat();
 const target = (view, prefix) => keyboard(view).find(b=>b.callback_data.startsWith(prefix))?.callback_data;
 function setup(t,role='parent') {
   let now=Date.now(), seq=0, message=0;
-  const docs = {privacy:'Политика', offer:'Оферта', consent:'## 1. Профиль\nПрофиль\n## 2. Семья\nПрогресс\n## 3. Аналитика'};
+  const docs = {privacy:'Политика', offer:'Оферта', consent:'## 1. Профиль\nПрофиль\n## 2. Согласие спортсмена на предоставление сводки и уведомлений о прогрессе родителю\nМне исполнилось 14 лет.\nПрогресс\n## 3. Аналитика'};
   const legalDocuments=Object.assign(()=>({version:'1',status:'draft',documents:docs}),{draft:true});
   const app=createLearningApplication(':memory:',{secret:'fixture',username:bot,now:()=>now,legalDocuments,ownerIds:new Set([10,20,30,40,50]),adminIds:new Set([90]),media:new Map([['lesson-1',{}]])});
   t.after(()=>app.close());
@@ -116,11 +116,14 @@ for (const role of ['parent','athlete']) test('Telegram: one private buyer decis
   assert.ok(!JSON.stringify(store.all('SELECT * FROM beta_steps')).includes(token));
   const consent=await onboarding(20,first);
   assert.match(consent.text,/Приглашение на курс/);
+  assert.equal(consent.text.includes('заявляете, что вы родитель'),role==='athlete');
+  assert.match(consent.text,/Сводка и уведомления о прогрессе останутся закрытыми/);
+  assert.doesNotMatch(consent.text,/разрешаете|возраст|14 лет/);
   assert.ok(consent.text.includes(label));
   assert.equal(store.one("SELECT count(*) n FROM beta_choices WHERE account_id=20 AND purpose='profile'").n,0);
   assert.ok(consent.text.includes('Покупатель — '+(role==='parent'?'родитель':'спортсмен')));
   assert.equal(consent.text.slice(consent.entities[0].offset,consent.entities[0].offset+consent.entities[0].length),'Подробнее');
-  assert.match(consent.entities[0].url,/_consent$/);
+  assert.match(consent.entities[0].url,/_privacy$/);
   assert.deepEqual(keyboard(consent).map(b=>b.text),['Принять приглашение','Отклонить']);
   assert.doesNotMatch(consent.text,/Тестер 10|Telegram ID: 10|оферт|код/i);
   assert.equal(store.one('SELECT count(*) n FROM family_requests').n,0);
@@ -141,6 +144,9 @@ for (const role of ['parent','athlete']) test('Telegram: one private buyer decis
   assert.equal(sent.length,1);
   const review=sent[0];
   assert.equal(review.method,'sendMessage');
+  assert.equal(review.text.includes('заявляете, что вы родитель'),role==='parent');
+  assert.ok(review.text.includes(guest.text.split('\n')[0]));
+  assert.match(review.text,/Сводка и уведомления о прогрессе останутся закрытыми/);
   assert.equal(review.chat_id,10);
   assert.equal(review.protect_content,true);
   assert.match(review.text,/Тестер 20.*Telegram ID: 20/);
@@ -162,7 +168,7 @@ for (const role of ['parent','athlete']) test('Telegram: one private buyer decis
   assert.deepEqual(store.one('SELECT * FROM orders WHERE id=?',order.id),source);
   assert.deepEqual(store.all('SELECT * FROM block_progress'),progress);
   for (const table of ['family_requests','family_links','orders','payments','enrollments'])assert.equal(store.one('SELECT count(*) n FROM '+table).n,1);
-  assert.equal(store.one("SELECT count(*) n FROM beta_choices WHERE purpose='family'").n,2);
+  assert.equal(store.one("SELECT count(*) n FROM beta_choices WHERE purpose='family-seat'").n,2);
   assert.deepEqual(await deliver(),[]);
   app.family.repair(enrollment.id,{actorId:90});
   assert.equal(app.family.access(20),undefined);
@@ -180,8 +186,8 @@ test('decline, revised guest scope and expiration before acceptance leave no req
   assert.match((await tap(20,target(consent,'legal-beta:decline:'))).text,/не создана/);
   assert.match((await tap(20,stale)).text,/устарело/);
   assert.match((await send(20,start)).text,/Приглашение на курс/);
-  docs.consent=docs.consent.replace('Прогресс','Уточнение');
-  assert.match((await tap(20)).text,/Приглашение на курс/);
+  docs.privacy+=' Новая политика';
+  assert.match((await tap(20)).text,/Персональные данные/);
   advance(3600000);
   assert.match((await tap(20)).text,/устарело/);
   assert.match((await send(20,start)).text,/недоступно/);
@@ -197,6 +203,7 @@ test('forwarded link: independent requests, one winner, capped volume, no access
   assert.match((await inviteGuest(50,invite)).pending.text,/недоступно/);
   const alerts=await deliver();
   assert.equal(alerts.length,3);
+  assert.equal(new Set(alerts.map(a=>a.text.match(/Заявка № [A-F0-9]{8}/)[0])).size,3);
   assert.ok(alerts.every(a=>a.chat_id===10));
   assert.match(alerts.find(a=>a.text.includes('Telegram ID: 40')).text,/Имя не указано/);
   const buttonFor=(id,key)=>{
@@ -226,7 +233,7 @@ for (const when of ['before','after']) for (const reason of ['cancel','revoke','
     }
     if (reason==='replace') app.family.createInvite(10);
     if (reason==='expire') advance(3600000);
-    if (reason==='revision') docs.consent=docs.consent.replace('Прогресс','Изменённый объём');
+    if (reason==='revision') docs.privacy+=' Новая политика';
     if (reason==='other purchase') store.checkout(20,{buyerRole:'athlete'});
     if (reason==='deleted') store.run('UPDATE accounts SET deleted_at=? WHERE id=20',store.now());
     if (alert) assert.match((await tap(10,target(alert,'beta-family:yes:'),alert)).text,/недоступна/);
@@ -267,4 +274,92 @@ test('switching links, stale withdrawal, legacy buttons and shared chats cannot 
   assert.equal(app.family.access(20),undefined);
   await tap(10,yes);
   assert.equal(app.family.access(20).buyer_id,10);
+});
+
+async function linkedPair(t,role='parent') {
+  const f=setup(t,role);
+  const {app,inviteGuest,deliver,tap,send,store}=f;
+  await inviteGuest();
+  const [notice]=await deliver();
+  await tap(10,target(notice,'beta-family:yes:'));
+  const [athlete,parent]=role==='parent'?[20,10]:[10,20];
+  assert.equal(app.family.sharing.state(athlete).allowed,false);
+  assert.equal(store.one('SELECT count(*) n FROM progress_decisions').n,0);
+  async function settings(id) {
+    await send(id,'/start');
+    const page=await tap(id,'settings');
+    const action=target(page,'family');
+    assert.equal(action,'family');
+    return tap(id,action);
+  }
+  async function open() {
+    const family=await settings(athlete);
+    assert.ok(target(family,'progress:open'));
+    return tap(athlete,target(family,'progress:open'));
+  }
+  return {...f,athlete,parent,settings,open};
+}
+
+for (const role of ['parent','athlete']) test('Telegram: voluntary summary after '+role+' purchase, revoke without losing seats',async t=>{
+  const {app,store,athlete,parent,enrollment,settings,open,tap}=await linkedPair(t,role);
+  const recipient=await settings(parent);
+  assert.match(recipient.text,/библиотека всех шести блоков/);
+  assert.equal(target(recipient,'progress:'),undefined);
+  const choice=await open();
+  assert.ok(choice.text.includes('Telegram ID: '+parent));
+  for (const phrase of ['прошлых и будущих','статусы заданий','оставшееся время','историю привычек','переписку с поддержкой','платёжные контакты','14 лет']) assert.ok(choice.text.includes(phrase));
+  const allow=target(choice,'progress:allow14plus:');
+  assert.ok(allow);
+  assert.equal(app.family.sharing.canView(parent),false);
+  assert.equal((await tap(parent,allow)).text.includes('разрешены'),false);
+  assert.equal(app.family.sharing.canView(parent),false);
+  app.handle(athlete,allow,undefined,{user:user(athlete),chatType:'group',chat:{id:-2,type:'group'}});
+  assert.equal(app.family.sharing.canView(parent),false);
+  await tap(athlete,allow);
+  assert.equal(app.family.sharing.canView(parent),true);
+  assert.match((await settings(parent)).text,/Спортсмен разрешил/);
+  const granted=await settings(athlete);
+  const revoke=target(granted,'progress:revoke:');
+  assert.match((await tap(athlete,revoke)).text,/Разрешение отозвано/);
+  assert.equal(app.family.sharing.canView(parent),false);
+  await tap(athlete,allow);
+  assert.equal(app.family.sharing.canView(parent),false);
+  assert.equal(app.family.access(athlete).id,enrollment.id);
+  assert.equal(app.family.access(parent).id,enrollment.id);
+  assert.equal(store.one('SELECT count(*) n FROM orders').n,1);
+  assert.equal(store.one('SELECT count(*) n FROM progress_decisions').n,2);
+});
+
+test('declining and reporting under 14 keep the summary closed without changing family access',async t=>{
+  const {app,athlete,parent,open,settings,tap}=await linkedPair(t);
+  const choice=await open();
+  await tap(athlete,target(choice,'progress:decline:'));
+  assert.equal(app.family.sharing.canView(parent),false);
+  const next=await open();
+  await tap(athlete,target(next,'progress:under14:'));
+  const state=app.family.sharing.state(athlete);
+  assert.equal(state.age,'under14');
+  assert.equal(state.allowed,false);
+  const blocked=await settings(athlete);
+  assert.equal(target(blocked,'progress:open'),undefined);
+  await tap(athlete,'progress:allow14plus:'+state.revision);
+  assert.equal(app.family.sharing.canView(parent),false);
+  assert.ok(app.family.access(parent));
+});
+
+test('changed consent never opens the summary through an obsolete button and still permits revocation',async t=>{
+  const {app,athlete,parent,open,docs,settings,tap}=await linkedPair(t);
+  const prompt=await open();
+  docs.consent=docs.consent.replace('Прогресс','Другой объём');
+  await tap(athlete,target(prompt,'progress:allow14plus:'));
+  assert.equal(app.family.sharing.canView(parent),false);
+  const refreshed=await open();
+  await tap(athlete,target(refreshed,'progress:allow14plus:'));
+  assert.equal(app.family.sharing.canView(parent),true);
+  docs.consent='Нет действующего раздела 2';
+  assert.equal(app.family.sharing.canView(parent),false);
+  const family=await settings(athlete);
+  assert.equal(target(family,'progress:open'),undefined);
+  await tap(athlete,target(family,'progress:revoke:'));
+  assert.equal(app.family.sharing.state(athlete).granted,false);
 });
