@@ -12,7 +12,7 @@ test('navigation binds concrete settings, back, and course alternatives to their
   const settings=targets(s,getAction(s,'settings'));
   assert.ok(settings.some(x=>x.message.content.template==='Настройки' && x.message.sources[0].file.endsWith('reminders.mjs')));
   const rules=targets(s,getAction(s,'rules-settings'));
-  assert.ok(rules.some(x=>x.message.content.template.startsWith('Как проходить курс') && x.message.keyboard.some(b=>b.payloadTemplate==='settings')));
+  assert.ok(rules.some(x=>x.message.content.template.startsWith('Как проходить курс') && x.message.keyboard.some(b=>b.payloadTemplate==='settings-course')));
   const courseAction=getAction(s,'course');
   const courseOutcomes=s.outcomes.filter(o=>o.actionId===courseAction.id);
   const noAccess=courseOutcomes.filter(o=>o.when.some(c=>c.includes("(action==='course'||action==='start')&&!a")) && !o.when.some(c=>c.startsWith('!(')));

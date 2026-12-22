@@ -159,7 +159,7 @@ export function openNavigation(file, botId) {
   };
 }
 
-export function telegramDialog(call, username, demo, navigation = new Map(), { courseFlow, paidDemo, media = new Map(), release = false, localApi = false, learning = false, retireTemporary, isInvoiceNotice, isPaymentCheck, checkPayment, traceOwnerEvent } = {}) {
+export function telegramDialog(call, username, demo, navigation = new Map(), { courseFlow, paidDemo, media = new Map(), release = false, localApi = false, learning = false, retireTemporary, isFamilyNotice, isInvoiceNotice, isPaymentCheck, checkPayment, traceOwnerEvent } = {}) {
   const cachedVideos = new Map();
   const checking = new Set();
 
@@ -337,8 +337,11 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
       const chat = query.from.id;
       const answer = { callback_query_id: query.id };
       let acknowledged = false;
+      const familyNotice = learning && isFamilyNotice?.(chat, query.message.message_id, query.data) === true;
       const notice = learning && isInvoiceNotice?.(chat, query.message.message_id, query.data) === true;
-      if ((navigation.get(chat) !== query.message.message_id || !query.message.message_id) && !notice) {
+      if (learning && query.data === "owner:noop") {
+        // Preview buttons only acknowledge the tap. The owner's menu stays active.
+      } else if ((navigation.get(chat) !== query.message.message_id || !query.message.message_id) && !notice && !familyNotice) {
         if (learning && ['demo','demo:about'].includes(query.data)) {
           traceOwnerEvent?.(chat, 'stale_free', query.message.message_id);
           answer.text = "Это старое меню. Отправьте /start и откройте урок из актуального меню.";
@@ -369,11 +372,15 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
             return;
           }
           const content = !release && query.data === "demo" ? demoScreen : await getScreen(chat, query.data, undefined,
-            { user: query.from, updateId: update.update_id, chatType: "private", chat: { id: chat, type: "private" } });
+            { user: query.from, ...(familyNotice ? { messageId: query.message.message_id } : {}), updateId: update.update_id, chatType: "private", chat: { id: chat, type: "private" } });
           if (learning && ['demo','demo:about'].includes(query.data) && content) traceOwnerEvent?.(chat, 'open_free', query.message.message_id);
           const hasMedia = query.message.video || query.message.document || navigation.clip?.(chat);
           const asset = content?.clip && media.get(content.clip);
-          if (learning && content?.legalFiles) {
+          if (familyNotice && content) {
+            await editScreen(chat, query.message, { text: content.text, reply_markup: { inline_keyboard: [] } });
+          } else if (learning && content?.notificationPreview) {
+            await sendText(chat, content);
+          } else if (learning && content?.legalFiles) {
             await sendLegalFiles(chat, content.legalFiles);
           } else if (learning && content?.documentClip) {
             const clip = content.documentClip;
@@ -421,7 +428,7 @@ export function telegramDialog(call, username, demo, navigation = new Map(), { c
           } else if (content && notice) await sendText(chat, content);
           else if (content) await editScreen(chat, query.message, content);
           else answer.text = "Эта кнопка устарела. Откройте меню командой /start.";
-          if (content && !content.legalFiles) await retireTemporary?.(call, chat, navigation.get(chat)).catch(() => {});
+          if (content && !content.legalFiles && !content.notificationPreview) await retireTemporary?.(call, chat, navigation.get(chat)).catch(() => {});
         } catch (error) {
           if (error.status !== 400) throw error;
           if (!error.notModified) answer.text = "Не удалось обновить сообщение. Попробуйте ещё раз или отправьте /start.";
@@ -712,7 +719,7 @@ export async function run(signal, { request = fetch, healthPort } = {}) {
       return call(method, params, timeout);
     } : call;
     const restrictedCall = learning ? ownerScreenDiagnostics(allowedCall, ownerIds) : allowedCall;
-    const handle = telegramDialog(restrictedCall, bot.username, new Blob([payload], { type: "video/mp4" }), navigation, { courseFlow, paidDemo, media, release, localApi, learning, retireTemporary: learningApp?.outbox.retireTemporary, isInvoiceNotice: learningApp?.isInvoiceNotice, isPaymentCheck: learningApp?.isPaymentCheck, checkPayment: learningApp?.checkPayment, traceOwnerEvent: restrictedCall.trace });
+    const handle = telegramDialog(restrictedCall, bot.username, new Blob([payload], { type: "video/mp4" }), navigation, { courseFlow, paidDemo, media, release, localApi, learning, retireTemporary: learningApp?.outbox.retireTemporary, isFamilyNotice: learningApp?.isFamilyNotice, isInvoiceNotice: learningApp?.isInvoiceNotice, isPaymentCheck: learningApp?.isPaymentCheck, checkPayment: learningApp?.checkPayment, traceOwnerEvent: restrictedCall.trace });
     const demoCall = (method, params, timeout) => {
       const recipient = params instanceof FormData ? params.get("chat_id") : params?.chat_id;
       if (recipient != null && String(recipient) !== demoId) throw new Error("Предпросмотр ограничен одним чатом.");

@@ -1,3 +1,4 @@
+import { parentNotice } from './notification-content.mjs';
 import { randomUUID } from 'node:crypto';
 import { addDays, day, instant, local, parseTime, showTime } from './time.mjs';
 import { button, migrate, requireThat, screen } from './ui.mjs';
@@ -14,21 +15,23 @@ export function createParentNotifications(store, { family, profiles, outbox, qui
     id TEXT PRIMARY KEY, account_id INTEGER NOT NULL, enrollment_id TEXT NOT NULL, link_event TEXT NOT NULL,
     kind TEXT NOT NULL, occurred_at INTEGER NOT NULL, state TEXT NOT NULL
   ) STRICT; CREATE INDEX parent_notification_pending ON parent_notification_events(account_id,enrollment_id,link_event,state);`);
-  const linkFor = enrollment => store.one("SELECT id,created_at FROM events WHERE type='family_connected' AND json_extract(data,'$.enrollment_id')=? ORDER BY rowid DESC LIMIT 1", enrollment);
+  migrate(store, 'parent-notifications-consent-1', `
+    UPDATE parent_notification_events SET state='discarded' WHERE state='pending';
+    UPDATE outbox SET status='cancelled' WHERE kind IN ('parent-progress','parent-report') AND status='pending';
+  `);
   function access(id) {
     const a=family.access(id);
-    if (a?.role!=='parent' || !family.activeEnrollment(a.id)) return;
-    const link=linkFor(a.id);
-    const athlete=a.buyer_role==='athlete'?a.buyer_id:a.athlete_id;
-    if (!link || athlete==null || family.access(athlete)?.role!=='athlete' || family.access(athlete)?.id!==a.id) return;
-    return {a,link,athlete};
+    if (a?.role!=='parent') return;
+    const permission=family.sharing?.state(id);
+    if (!permission?.allowed || permission.parentId!==id || permission.enrollmentId!==a.id) return;
+    return {a,link:{id:permission.decisionId,created_at:permission.decidedAt},athlete:permission.athleteId};
   }
   function preferences(id, member=access(id)) {
-    requireThat(member, 'Уведомления доступны подключённому родителю.');
+    requireThat(member, 'Уведомления о прогрессе доступны только с разрешения спортсмена.');
     const {a,link}=member;
     store.run(`INSERT INTO parent_notification_preferences VALUES (?,?,?,?,1,'[]',?,?)
       ON CONFLICT(account_id,enrollment_id) DO UPDATE SET baseline=CASE WHEN link_event<>excluded.link_event THEN excluded.baseline ELSE baseline END,link_event=excluded.link_event`,
-      id,a.id,link.id,store.now(),store.config.quietStart,store.config.quietEnd);
+      id,a.id,link.id,link.created_at,store.config.quietStart,store.config.quietEnd);
     return store.one('SELECT * FROM parent_notification_preferences WHERE account_id=? AND enrollment_id=?',id,a.id);
   }
   function types(member,p,now) {
@@ -115,8 +118,8 @@ export function createParentNotifications(store, { family, profiles, outbox, qui
     if(!items.length) return;
     if(items.includes('course')) {const i=items.indexOf('complete');if(i>=0)items.splice(i,1);}
     if(job.kind==='parent-progress') store.run("UPDATE outbox SET data=? WHERE key=? AND status='leased'",JSON.stringify({...job.data,event_ids:rows.map(row=>row.id)}),job.key);
-    const lines={open:'Открыт новый блок.',complete:'Спортсмен завершил блок.',inactive:'Спортсмен не проявлял активности 7 дней.',weekly:'Еженедельный отчёт: завершено блоков '+store.one('SELECT count(*) n FROM block_progress WHERE enrollment_id=? AND completed_at IS NOT NULL',member.a.id).n+' из '+store.curriculum(member.a.id).lessons.length+'.',course:'Спортсмен завершил курс.'};
-    return {dueAt:quietUntil(now,zone,p),text:items.map(x=>lines[x]).join('\n'),reply_markup:username?{inline_keyboard:[[{text:'📊 Открыть прогресс',url:'https://t.me/'+username+'?start=go_course'}]]}:undefined};
+    const completed = store.one('SELECT count(*) n FROM block_progress WHERE enrollment_id=? AND completed_at IS NOT NULL',member.a.id).n;
+    return {dueAt:quietUntil(now,zone,p), ...parentNotice(username, items, completed, store.curriculum(member.a.id).lessons.length)};
   }
   function handle({id,action,input,form,begin,clear}) {
     if(action!=='parent-notifications' && !action.startsWith('parent-pref:') && !(action==='input' && form?.kind==='parent-pref:quiet')) return;
@@ -127,8 +130,8 @@ export function createParentNotifications(store, { family, profiles, outbox, qui
     if(op==='type' && Object.hasOwn(labels,key)) {if(disabled.has(key))disabled.delete(key);else disabled.add(key);store.run('UPDATE parent_notification_preferences SET disabled=? WHERE account_id=? AND enrollment_id=?',JSON.stringify([...disabled]),id,member.a.id);}
     if(op==='toggle' && p.enabled) store.run("UPDATE parent_notification_events SET state='discarded' WHERE account_id=? AND enrollment_id=? AND link_event=? AND state='pending'",id,member.a.id,member.link.id);
     if(op==='type' && disabled.has(key)) store.run("UPDATE parent_notification_events SET state='discarded' WHERE account_id=? AND enrollment_id=? AND link_event=? AND kind=? AND state='pending'",id,member.a.id,member.link.id,key);
-    if(op==='quiet'){begin('parent-pref:quiet');return screen('Укажите тихие часы, например 21:00–09:00.',[button('Назад','parent-notifications')]);}
-    if(action==='input') {const parts=(input??'').split(/\s*[-–—]\s*/);const [from,to]=parts.map(parseTime);requireThat(parts.length===2 && from!==undefined && to!==undefined,'Укажите интервал в формате 21:00–09:00.');store.run('UPDATE parent_notification_preferences SET quiet_start=?,quiet_end=? WHERE account_id=? AND enrollment_id=?',from,to,id,member.a.id);clear();}
+    if(op==='quiet'){begin('parent-pref:quiet');return screen('Введите начало и конец тихих часов. Чтобы разрешить напоминания до 22:00 включительно, введите 22:01–09:00.',[button('Назад','parent-notifications')]);}
+    if(action==='input') {const parts=(input??'').split(/\s*[-–—]\s*/);const [from,to]=parts.map(parseTime);requireThat(parts.length===2 && from!==undefined && to!==undefined,'Укажите интервал в формате 22:01–09:00.');store.run('UPDATE parent_notification_preferences SET quiet_start=?,quiet_end=? WHERE account_id=? AND enrollment_id=?',from,to,id,member.a.id);clear();}
     if(action==='parent-notifications' && form?.kind==='parent-pref:quiet') clear();
     const current=preferences(id,member),off=new Set(JSON.parse(current.disabled));
     return screen('Уведомления родителю: '+(current.enabled?'включены':'выключены')+'\nТихие часы '+showTime(current.quiet_start)+'–'+showTime(current.quiet_end)+'\nНе чаще одного раза в день и трёх раз в неделю.',

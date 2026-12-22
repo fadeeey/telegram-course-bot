@@ -21,7 +21,7 @@ test('discount checkout displays exact sum and free activation never requests pa
   page=app.handle(2,action(page,'buy-role:'));const order=s.pendingOrder(2);
   assert.match(page.text,/0 ₽/);assert.ok(action(page,'activate-parent:'));assert.equal(action(page,'provider-parent:'),undefined);
   const stale=app.handle(2,'provider-parent:'+order.id);assert.doesNotMatch(stale.text,/email|телефон/i);
-  const done=app.handle(2,'activate-parent:'+order.id);assert.match(done.text,/уведомления включены/i);
+  const done=app.handle(2,'activate-parent:'+order.id);assert.match(done.text,/библиотека всех шести блоков/);assert.doesNotMatch(done.text,/уведомления включены/i);
   assert.ok(action(done,'family-choose:shared'));assert.ok(action(done,'family-choose:invite'));
   assert.equal(app.family.access(2).role,'parent');
   assert.equal(s.one('SELECT count(*) n FROM learning_provider_invoices WHERE order_id=?',order.id).n,0);
@@ -37,7 +37,7 @@ test('parent chooses shared progress then invitation makes all blocks read only 
   app.handle(1,'family-choose:shared');assert.equal(app.family.access(1).role,'shared');
   app.handle(1,'video:lesson-1');app.handle(1,'rules-accept');app.handle(1,'watch:lesson-1');app.handle(1,'hw:lesson-1:done');app.handle(1,'finish:lesson-1');
   const parent=app.family.access(1);const before=s.one('SELECT completed_at FROM block_progress WHERE enrollment_id=? AND block_id=?',parent.id,'lesson-1').completed_at;assert.ok(before);
-  page=app.handle(1,'family-choose:invite');assert.match(page.text,/сохранённого общего прогресса/);assert.equal(app.family.access(1).role,'parent');
+  page=app.handle(1,'family-choose:invite');assert.match(page.text,/сохранённого места/);assert.equal(app.family.access(1).role,'parent');
   assert.equal(app.handle(1,'video:lesson-6').clip,'lesson-6');
   assert.equal(app.handle(1,'watch:lesson-6').clip,undefined);
   const token=/child_([A-Za-z0-9_-]{32})/.exec(page.text)[1];const child=app.handle(2,'child-start',token);const code=/\b\d{6}\b/.exec(child.text)[0];

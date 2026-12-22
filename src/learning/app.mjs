@@ -1,7 +1,8 @@
-import { invoiceText, pendingText, checkErrorText, paidText } from "./notice-copy.mjs";
+import { invoiceNotice, receiptNotice, paymentNotice, grantNotice } from "./notification-content.mjs";
+import { pendingText, checkErrorText } from "./notice-copy.mjs";
 import { createHash } from "node:crypto";
 import { openLearningStore } from "./store.mjs";
-import { createLearningDialog } from "./dialog.mjs";
+import { createLearningDialog, rulesText } from "./dialog.mjs";
 import { createOwner } from "./owner.mjs";
 import { createBetaLegalFlow } from "./legal.mjs";
 import { createGrants } from "./grants.mjs";
@@ -27,32 +28,42 @@ export function createLearningApplication(path, {
     const liveTesterIds = liveTest ? new Set([payment.allowedOwner]) : undefined;
     if (additionalTester !== undefined) liveTesterIds.add(additionalTester);
     const allowed = id => !liveTesterIds || liveTesterIds.has(id);
-    const outbox = createOutbox(store, { authorizeReconciliation: id => support?.authorized(id, "orders") === true, excludedRecipient, allowedRecipients: liveTesterIds });
-    const family = createFamily(store, { username, remindersEnabled, authorizeRepair: (id) => support?.authorized(id, "orders") });
+    const outbox = createOutbox(store, {
+      canSendParent: (id,data) => {
+        const grant=family.sharing.state(id);
+        return grant?.allowed && grant.parentId===id && grant.enrollmentId===data.enrollment_id && grant.decisionId===data.link_event;
+      },
+      authorizeReconciliation: id => support?.authorized(id, "orders") === true, excludedRecipient, allowedRecipients: liveTesterIds });
+    const family = createFamily(store, { username, legalDocuments, remindersEnabled, authorizeRepair: (id) => support?.authorized(id, "orders") });
     const grants = createGrants(store, { family, outbox, authorize: id => ownerIds.has(id) });
-    const profiles = createProfiles(store, family.access);
-    const blocks = createBlocks(store, { access: family.access, media, remindersEnabled, profile: profiles.profile, enqueue: outbox.enqueue });
+    const betaLegal = createBetaLegalFlow(store, { legalDocuments, ownerIds, username, additionalTester, family, rulesText, outbox, wake: () => wakeOutbox() });
+    const profiles = createProfiles(store, family.access, betaLegal?.personal);
+    const blocks = createBlocks(store, { sharing: family.sharing, access: family.access, media, remindersEnabled, profile: profiles.profile, enqueue: outbox.enqueue });
     const reminders = createReminders(store, { family, profiles, blocks, outbox, enabled: remindersEnabled, marketingEnabled: enabled, username });
-    support = createSupport(store, { family, outbox, adminIds, legalDocuments, homeworkView: (id, blockId, enrollmentId) => {
+    support = createSupport(store, { family, outbox, adminIds, ownerIds, legalDocuments, homeworkView: (id, blockId, enrollmentId) => {
       const member = family.access(id);
       if (!member || member.role === "locked" || (enrollmentId && member.id !== enrollmentId)) return;
-      if (["shared", "athlete"].includes(member.role) && !store.one("SELECT 1 FROM learning_rules_acceptance WHERE account_id=? AND enrollment_id=? AND version=1", id, member.id)) return;
+      if (["shared", "athlete"].includes(member.role) && !betaLegal?.rulesAccepted(id) && !store.one("SELECT 1 FROM learning_rules_acceptance WHERE account_id=? AND enrollment_id=? AND version=1", id, member.id)) return;
       return { enrollmentId: member.id, view: blocks.handle({ id, action: `homework:${blockId}` }) };
     } });
     const audience = createAudience(store, { family, authorize: support.authorized, enabled });
-    const owner = createOwner(store, { ownerIds, grants, audience, username });
+    const owner = createOwner(store, { ownerIds, grants, audience, username, support, remindersEnabled, marketingEnabled: enabled });
+    let wakeOutbox = () => {};
     const onPurchase = (id, member, firstPurchase) => {
       if (firstPurchase) family.initializeChoice(member);
       audience.cancelCampaign(id);
       outbox.enqueue({ key: `payment-open:${member.order_id}`, recipient: id, kind: "payment", data: { order_id: member.order_id } });
+      if (firstPurchase) setImmediate(() => wakeOutbox());
       if (firstPurchase && (["athlete", "shared"].includes(family.access(id)?.role) || member.buyer_role === "parent")) {
         const paidAt = store.one("SELECT paid_at FROM orders WHERE id=?", member.order_id).paid_at;
         outbox.enqueue({ key: `training-setup:${member.id}:${id}`, recipient: id, kind: "training-setup", dueAt: paidAt + 7 * day, expiresAt: paidAt + 8 * day, data: { enrollment_id: member.id } });
       }
     };
-    const betaLegal = createBetaLegalFlow(store, { legalDocuments, ownerIds, username, additionalTester });
     const payments = payment ? learningPaykeeper(store, payment, { onPurchase, canIssue: betaLegal?.canIssue ?? (additionalTester === undefined ? undefined : id => id !== additionalTester),
-      onInvoice: (id, orderId) => outbox.enqueue({ key: `payment-invoice:${orderId}`, recipient: id, kind: "payment-invoice", data: { order_id: orderId } }),
+      onInvoice: (id, orderId) => {
+        outbox.enqueue({ key: `payment-invoice:${orderId}`, recipient: id, kind: "payment-invoice", data: { order_id: orderId } });
+        setImmediate(() => wakeOutbox());
+      },
       onReceipt: (id, orderId) => outbox.enqueue({ key: `payment-receipt:${orderId}`, recipient: id, kind: "payment-receipt", data: { order_id: orderId } }),
     }) : undefined;
     const dialog = createLearningDialog(store, {
@@ -68,10 +79,8 @@ export function createLearningApplication(path, {
       AND i.invoice IS NOT NULL AND i.payment_id IS NULL AND i.expires_at>?`, orderId, id, role, store.now(), liveTest ? 1 : 0, store.now());
     function invoiceScreen(invoice) {
       const demo = payment.mode === "demo-preview";
-      const text = demo ? (payment.method === "card" ? "Тестовая карта PayKeeper, 10 ₽ условно. На шлюзе используйте заполненные тестовые данные, пройдите капчу и завершите оплату. После подтверждения бот пришлёт уведомление и откроет курс." : "Тестовый СБП, 10 ₽ условно. На шлюзе пройдите капчу и завершите оплату. После подтверждения бот откроет курс.") : invoiceText(invoice.amount);
-      return screen(text, [{ text: "💳 Перейти к оплате", url: invoice.url }],
-        [button("Проверить оплату", "provider-" + invoice.buyer_role + ":" + invoice.order_id)],
-        [button("Назад", "order-view:" + invoice.order_id)]);
+      const text = demo ? (payment.method === "card" ? "Тестовая карта PayKeeper, 10 ₽ условно. На шлюзе используйте заполненные тестовые данные, пройдите капчу и завершите оплату. После подтверждения бот пришлёт уведомление и откроет курс." : "Тестовый СБП, 10 ₽ условно. На шлюзе пройдите капчу и завершите оплату. После подтверждения бот откроет курс.") : undefined;
+      return invoiceNotice(invoice, text);
     }
     const handlePayment = payments ? (...args) => {
       const sbp = /^sbp-(parent|athlete):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(args[1] ?? '');
@@ -173,10 +182,11 @@ export function createLearningApplication(path, {
 
     function prepareNotice(job) {
             if (!allowed(job.recipient)) return;
+            if (job.kind === "family-review") return betaLegal?.reviews.prepare(job);
             if (job.kind === "payment-receipt") {
               const receipt = store.one("SELECT i.receipt_url FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id WHERE i.order_id=? AND i.owner_id=? AND i.receipt_url IS NOT NULL AND o.status='paid'", job.data.order_id, job.recipient);
               if (!receipt) return;
-              return { text: "Чек об оплате готов.", reply_markup: { inline_keyboard: [[{ text: "🧾 Открыть чек", url: receipt.receipt_url }]] } };
+              return receiptNotice(receipt.receipt_url);
             }
             if (job.kind === "payment-invoice") {
               const invoice = store.one("SELECT i.* FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id WHERE i.order_id=? AND i.owner_id=? AND i.invoice IS NOT NULL AND i.expires_at>? AND o.expires_at>? AND o.status='pending' AND o.buyer_id=i.owner_id AND o.amount=i.amount AND i.currency='RUB' AND o.buyer_role=i.buyer_role", job.data.order_id, job.recipient, store.now(), store.now());
@@ -186,35 +196,35 @@ export function createLearningApplication(path, {
             if (job.kind === "grant-open") {
               const access = family.access(job.recipient);
               if (!access || access.id !== job.data.enrollment_id || !family.activeEnrollment(access.id) || !store.one("SELECT 1 FROM learning_grant_audit WHERE id=? AND operation IN ('grant','promotion') AND enrollment_id=? AND target_id=? AND NOT EXISTS (SELECT 1 FROM learning_grant_audit later WHERE later.enrollment_id=learning_grant_audit.enrollment_id AND later.operation='revoke' AND later.rowid>learning_grant_audit.rowid)", job.data.audit_id, access.id, job.recipient)) return;
-              return { text: "🎉 Доступ к курсу открыт." + (remindersEnabled ? "\n\nУчебные уведомления включены по умолчанию. Их можно настроить или выключить в настройках." : ""), reply_markup: username && { inline_keyboard: [[{ text: "📚 Открыть курс", url: "https://t.me/" + username + "?start=go_course" }]] } };
+              return grantNotice(username, remindersEnabled);
             }
             if (job.kind === "payment") {
               const order = store.one("SELECT * FROM orders WHERE id=? AND buyer_id=? AND status='paid'", job.data.order_id, job.recipient);
               const access = family.access(job.recipient);
               if (!order || !access || access.order_id !== order.id || access.role === "locked") return;
               const canTrain = ["athlete", "shared"].includes(access.role);
-              const link = (text, action) => username ? { text, url: "https://t.me/" + username + "?start=go_" + action } : button(text, action);
-              return screen(simulatedPayment ? "Тестовая оплата: списания не было. Доступ к курсу открыт." + (canTrain ? "\n\nЕсли хотите настроить позже, откройте «Настройки» → «Расписание тренировок»." : "") : paidText(canTrain),
-                [link("📚 Открыть курс", "course")], canTrain && [link("📅 Настроить тренировки", "training")],
-                [link("✨ Как получить максимум", "course-tips")]);
+              return paymentNotice(username, canTrain, simulatedPayment);
             }
             if (job.kind === "reply") {
               const reply = support.preparation(job);
               if (!reply) return;
-              return { ...reply, reply_markup: username && { inline_keyboard: [[{ text: "💬 Открыть обращение", url: "https://t.me/" + username + "?start=go_ticket_" + reply.ticketId }]] } };
+              return { ...reply, reply_markup: username ? { inline_keyboard: [[{ text: "💬 Открыть обращение", url: "https://t.me/" + username + "?start=go_ticket_" + reply.ticketId }]] } : reply.reply_markup };
             }
             return reminders.preparation(job);
     }
 
     function startWorker(call, interval = 15_000) {
-      let running, paymentRunning, stopped = false, paymentWake = false;
+      let running, paymentRunning, stopped = false, paymentWake = false, deliveryWake = false;
       const tick = () => {
         if (stopped || running) return;
         running = Promise.resolve().then(async () => {
           store.expire(); outbox.purgeUpdates(); reminders.plan();
           await outbox.tick(call, prepareNotice);
         }).catch(() => console.warn("Не удалось обработать очередь курса."))
-          .finally(() => { running = undefined; });
+          .finally(() => {
+            running = undefined;
+            if (deliveryWake) { deliveryWake = false; tick(); }
+          });
       };
       const paymentTick = () => {
         if (stopped || !payments) return;
@@ -224,12 +234,15 @@ export function createLearningApplication(path, {
           .catch(() => console.warn("Не удалось проверить счета курса."))
           .finally(() => { paymentRunning = undefined; if (!stopped) { tick(); if (paymentWake) paymentTick(); } });
       };
+      // Give a manual check the first chance to edit its invoice, then drain the
+      // same durable queue without waiting for the rest of reconciliation.
+      wakeOutbox = () => { if (running) deliveryWake = true; else tick(); };
       wakePayment = paymentTick;
       const timer = setInterval(() => { tick(); paymentTick(); }, interval).unref();
       tick(); paymentTick();
-      return async () => { stopped = true; wakePayment = () => {}; clearInterval(timer); await Promise.all([running, paymentRunning]); };
+      return async () => { stopped = true; wakePayment = wakeOutbox = () => {}; clearInterval(timer); await Promise.all([running, paymentRunning]); };
     }
-    return { handle, payments, startWorker, prepareNotice, isInvoiceNotice, isPaymentCheck, checkPayment, store, family, grants, profiles, blocks, outbox, reminders, support, audience, close: store.close };
+    return { handle, payments, startWorker, prepareNotice, isFamilyNotice: betaLegal?.reviews.isNotice, isInvoiceNotice, isPaymentCheck, checkPayment, store, family, grants, profiles, blocks, outbox, reminders, support, audience, close: store.close };
   } catch (error) {
     store.close();
     throw error;

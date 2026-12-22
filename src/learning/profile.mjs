@@ -17,7 +17,7 @@ export function normalizeName(input) {
     !value.split(" ").some((word) => profanity.test(word)) ? value : undefined;
 }
 
-export function createProfiles(store, access) {
+export function createProfiles(store, access, personal) {
   migrate(store, "profile-1", `
     CREATE TABLE training_slots (
       id TEXT PRIMARY KEY,
@@ -28,7 +28,12 @@ export function createProfiles(store, access) {
       UNIQUE (enrollment_id, weekday, start_min)
     ) STRICT;
   `);
-  const profile = (id) => store.one("SELECT * FROM participants WHERE enrollment_id=?", id);
+  const profile = id => {
+    const row = store.one("SELECT * FROM participants WHERE enrollment_id=?", id);
+    if (!row || !personal) return row;
+    const participant = store.one("SELECT COALESCE(athlete_id,buyer_id) id FROM enrollments WHERE id=?",id);
+    return personal(participant.id) ? row : {...row,name:null,preferred:null};
+  };
   const slots = (enrollment) => store.all("SELECT * FROM training_slots WHERE enrollment_id=? ORDER BY weekday,start_min", enrollment);
   const editable = (id) => {
     const member = access(id);
@@ -79,7 +84,7 @@ export function createProfiles(store, access) {
     const schedule = slots(enrollment);
     const page = Math.min(Math.max(0, requestedPage), Math.max(0, Math.ceil(schedule.length / 10) - 1));
     const origin = back === "profile" ? "p" : "s";
-    return screen("📅 Расписание тренировок\n\nДобавь дни и время своих тренировок, чтобы получать напоминания в подходящий момент.\n\nПеред тренировкой бот напомнит об упражнении из текущего блока, а после неё может спросить, как всё получилось.\n\nРасписание можно изменить в любой момент. Напоминания можно отключить в настройках.\n\nЧасовой пояс: " + zoneLabel(profile(enrollment).zone, store.now()),
+    return screen("📅 Расписание тренировок\n\nДобавь дни и время своих тренировок, чтобы получать напоминания в подходящий момент.\n\nЕсли указать только начало, бот может напомнить об упражнении за 35 минут до тренировки. Если добавить время окончания, вместо напоминания бот может спросить через час после тренировки, как всё получилось. В тихие часы он пропустит вопрос. По умолчанию напоминания приходят до 22:00 включительно, а с 22:01 до 09:00 действует тишина. Изменить эти часы можно в разделе «Настройки» → «Уведомления» → «Тихие часы».\n\nРасписание можно изменить в любой момент. Напоминания можно отключить в настройках.\n\nЧасовой пояс: " + zoneLabel(profile(enrollment).zone, store.now()),
       [button("Часовой пояс", "profile:zone:training")],
       [button("Добавить тренировку", "train:add:" + page + ":" + origin, "primary")],
       ...schedule.slice(page * 10, page * 10 + 10).map((slot) => [button(describe(slot), "train:item:" + slot.id + ":" + page + ":" + origin)]),

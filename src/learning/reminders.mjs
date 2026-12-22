@@ -1,14 +1,15 @@
-import { blockAnnouncement } from "./notice-copy.mjs";
-import { createHash, randomUUID } from "node:crypto";
+import { purchaseReminderSeries, currentPurchaseReminder } from "./purchase-reminders.mjs";
+import { blockNotice, scheduleNotice, marketingNotice, practiceNotice } from "./notification-content.mjs";
+import { randomUUID } from "node:crypto";
 import { createParentNotifications } from "./parent-notifications.mjs";
 import { addDays, day, instant, local, minute, parseTime, showTime } from "./time.mjs";
-import { buy, buttonLabel, button, course, help, menu, migrate, requireThat, screen } from "./ui.mjs";
+import { buy, button, course, help, menu, migrate, requireThat, screen } from "./ui.mjs";
 
 const prefsButton = button("🔔 Уведомления", "preferences");
 const habitButton = button("🌱 Мои привычки", "habits");
 const profileButton = button("👤 Профиль", "profile");
 const trainingButton = button("📅 Тренировки", "training");
-const kinds = { training: "Тренировки", homework: "Домашние задания", habit: "Привычки", checkin: "Короткие вопросы" };
+const kinds = { training: "Тренировки", homework: "Домашние задания", habit: "Привычки", checkin: "Вопросы после тренировки" };
 const softKinds = Object.keys(kinds);
 const uuid = /^[a-f0-9-]{36}$/;
 
@@ -111,6 +112,8 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
     return Boolean(store.one(`SELECT 1 FROM outbox WHERE kind='homework' AND status IN ('sent','uncertain','leased')
       AND key<>? AND json_extract(data,'$.enrollment_id')=? AND json_extract(data,'$.block')=? LIMIT 1`, except, enrollment, block));
   }
+  const trainingPractice = lesson => ["training", "observation", "repetition"].includes(lesson?.practiceType);
+  const afterWindow = 15 * minute;
   function plansFor(id, access) {
     const now = store.now();
     const info = profiles.profile(access.id);
@@ -126,15 +129,17 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       outbox.enqueue({ key: kind + ":" + access.id + ":" + id + ":" + info.version + ":" + identity, recipient: id,
         kind, dueAt: when, expiresAt: expires, data: { enrollment_id: access.id, profile_version: info.version, ...data } });
     };
-    if (current && ["training", "observation", "repetition"].includes(current.practiceType)) {
+    if (trainingPractice(current)) {
       for (const slot of trainingSlots) {
+        // A newly watched lesson or a schedule edited after the session must not backfill a question.
+        if (step.watched_at > slot.start || info.updated_at > slot.start) continue;
         const suffix = ":" + slot.key;
         if (store.one(`SELECT 1 FROM outbox WHERE kind='training' AND status IN ('sent','uncertain','leased')
           AND json_extract(data,'$.enrollment_id')=? AND json_extract(data,'$.block')=? AND substr(key,-length(?))=? LIMIT 1`, access.id, current.id, suffix, suffix)) continue;
-        if (slot.end == null) soft("training", "v2:" + current.id + ":before:" + slot.key, slot.start - config.trainingBeforeMinutes * minute, slot.start, { block: current.id, phase: "before", cadence: "training-v2" });
+        if (slot.end == null) soft("training", "v3:" + current.id + ":before:" + slot.key, slot.start - config.trainingBeforeMinutes * minute, slot.start, { block: current.id, phase: "before", cadence: "training-v3", occurrence: slot.key });
         else {
           const after = slot.end + config.trainingAfterMinutes * minute;
-          soft("training", "v2:" + current.id + ":after:" + slot.key, after, after + day, { block: current.id, phase: "after", cadence: "training-v2" });
+          soft("training", "v3:" + current.id + ":after:" + slot.key, after, after + afterWindow, { block: current.id, phase: "after", cadence: "training-v3", occurrence: slot.key });
         }
       }
     }
@@ -160,9 +165,6 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
         }
       }
     }
-    if (state.status === "pause" && Math.floor(Date.parse(here.date) / day) % 3 === 0) {
-      soft("checkin", here.date, due, expires, {});
-    }
   }
   function marketingAnchor(id) {
     return store.one("SELECT max(created_at) at FROM events WHERE account_id=? AND type IN ('registration','program_opened','free_video_opened','free_video_confirmed','offer_opened','checkout','marketing_optin')", id)?.at;
@@ -174,17 +176,19 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       const access = family.access(id);
       if (["athlete", "shared"].includes(access?.role) && !outbox.blocked(id) && !outbox.suppressed(id)) plansFor(id, access);
     }
-    if (!marketingEnabled) return;
-    for (const { id, first_seen: first } of store.all("SELECT id,first_seen FROM accounts WHERE audience='adult' AND marketing=1")) {
+    if (!marketingEnabled || !purchaseReminderSeries) return;
+    for (const { id, first_seen: first } of store.all(`SELECT id,first_seen FROM accounts
+      WHERE audience='adult' AND marketing=1 AND id IN (
+        SELECT account_id FROM events WHERE type='marketing_optin' AND json_extract(data,'$.series')=?
+      )`, purchaseReminderSeries)) {
       if (family.access(id) || outbox.blocked(id) || outbox.suppressed(id)) continue;
       const start = marketingAnchor(id) ?? first;
       config.marketingDays.forEach((offset, index) => {
-        outbox.enqueue({ key: "marketing:" + id + ":" + index, recipient: id, kind: "marketing",
-          dueAt: start + offset * day, expiresAt: start + (offset + 2) * day, data: { dayOffset: offset, index } });
+        outbox.enqueue({ key: "marketing:" + purchaseReminderSeries + ":" + id + ":" + index, recipient: id, kind: "marketing",
+          dueAt: start + offset * day, expiresAt: start + (offset + 2) * day, data: { dayOffset: offset, index, series: purchaseReminderSeries } });
       });
     }
   }
-  const link = (label, action) => username ? { inline_keyboard: [[{ text: buttonLabel(label), url: "https://t.me/" + username + "?start=go_" + action }]] } : undefined;
   function preparation(job) {
     const { kind, data, recipient } = job;
     const now = store.now();
@@ -196,7 +200,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       if (outbox.suppressed(target)) return;
       const view = blocks.overview(target);
       if (!view || view.enrollment_id !== enrollment.id || view.current !== data.block_id || view.status !== "active") return;
-      return { recipient: target, text: blockAnnouncement(catalogFor(enrollment.id)[data.block_id]), reply_markup: link("▶️ Открыть блок", "block_" + (/^[A-Za-z0-9_-]{1,55}$/.test(data.block_id) && !/^h_[a-f0-9]{32}$/.test(data.block_id) ? data.block_id : "h_" + createHash("sha256").update(data.block_id).digest("hex").slice(0, 32))) };
+      return { recipient: target, ...blockNotice(username, catalogFor(enrollment.id)[data.block_id]) };
     }
     if (kind === "training-setup") {
       if (outbox.suppressed(recipient)) return;
@@ -205,21 +209,20 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       const explicit = store.one("SELECT * FROM notification_preferences WHERE account_id=?", recipient);
       if (explicit && (!explicit.enabled || explicit.muted_until > now || JSON.parse(explicit.disabled).includes("training"))) return;
       const info = profiles.profile(access.id);
-      return { dueAt: quietUntil(now, info.zone, explicit ?? preferences(recipient)), text: "Если хотите, добавьте расписание тренировок в настройках курса.", reply_markup: link("Настроить тренировки", "training") };
+      return { dueAt: quietUntil(now, info.zone, explicit ?? preferences(recipient)), ...scheduleNotice(username) };
     }
-    if (!enabled || outbox.suppressed(recipient)) return;
+    // Release 57 queued standalone calendar questions, unrelated to actual sessions.
+    if (kind === "checkin" || !enabled || outbox.suppressed(recipient)) return;
     const access = family.access(recipient);
     if (kind === "marketing") {
-      if (!marketingEnabled) return;
+      if (!marketingEnabled || !currentPurchaseReminder(data)) return;
       const user = store.account(recipient);
       if (!user?.marketing || user.audience !== "adult" || access) return;
       const dueAt = Math.max((marketingAnchor(recipient) ?? user.first_seen) + data.dayOffset * day,
         quietUntil(now, config.zone, preferences(recipient)));
-      return { dueAt, text: data.index === 0 ? "Если хотите вернуться к курсу, бесплатный урок и программа ждут в боте. Вопросы можно задать в разделе помощи."
-        : "Если курс пока не подошёл, можно поделиться причиной или задать вопрос нам. Напоминания отключаются в «Настройках».",
-      reply_markup: link("Открыть настройки", "settings") };
+      return { dueAt, ...marketingNotice(username, data.index) };
     }
-    if (!["athlete", "shared"].includes(access?.role) || access.id !== data.enrollment_id) return;
+    if (!["training", "homework", "habit"].includes(kind) || !["athlete", "shared"].includes(access?.role) || access.id !== data.enrollment_id) return;
     const p = preferences(recipient);
     const info = profiles.profile(access.id);
     if (!p.enabled || (kind !== "homework" && info.version !== data.profile_version) || JSON.parse(p.disabled).includes(kind)) return;
@@ -231,7 +234,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       if (local(now, info.zone).date !== data.occurrence.slice(0, 10)) return;
     }
     if (kind === "homework" && (data.cadence !== "homework-v2" || homeworkHandled(access.id, data.block, job.key))) return;
-    if (kind === "training" && data.cadence !== "training-v2") return;
+    if (kind === "training" && data.cadence !== "training-v3") return;
     if (p.muted_until > now) return;
     const here = local(now, info.zone);
     const last = instant(here.date, 0, info.zone);
@@ -240,7 +243,17 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       last, recipient, week);
     const state = blocks.overview(recipient);
     if (data.block && (state.current !== data.block || state.status !== "active" || state.steps.find((step) => step.id === data.block).homework_status === "done")) return;
-    if (kind === "checkin" && state.status !== "pause") return;
+    if (kind === "training") {
+      const slot = trainingDates(access.id, info.zone, now).find(s => s.key === data.occurrence);
+      const step = state.steps.find(s => s.id === data.block);
+      if (!slot || step?.watched_at == null || step.watched_at > slot.start || info.updated_at > slot.start ||
+          !trainingPractice(catalogFor(access.id)[data.block])) return;
+      const after = slot.end != null;
+      if (data.phase !== (after ? "after" : "before") || (after && JSON.parse(p.disabled).includes("checkin"))) return;
+      const due = after ? slot.end + config.trainingAfterMinutes * minute : slot.start - config.trainingBeforeMinutes * minute;
+      if (now < due || now >= (after ? due + afterWindow : slot.start) ||
+          quietUntil(due, info.zone, p) !== due || quietUntil(now, info.zone, p) !== now) return;
+    }
     if (kind === "habit") {
       const tomorrow = instant(addDays(here.date, 1), 0, info.zone);
       if (store.one(`SELECT 1 FROM outbox WHERE recipient=? AND kind IN ('training','homework')
@@ -262,28 +275,22 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       if (limits.today || limits.weekly >= config.maxWeeklyReminders || sameDayTraining) return { dueAt: nextEvening };
     } else if (limits.today || limits.weekly >= config.maxWeeklyReminders) return;
     const name = info.preferred || info.name;
-    const text = kind === "training"
-      ? data.phase === "before" ? "На ближайшей тренировке можно попробовать практику из текущего блока. Она доступна на главной." : "Как прошла тренировка? Если успел попробовать практику, можешь отметить это в задании."
-      : kind === "habit" ? "Практика: " + currentHabits[habit.block_id].habit + ". Можно отметить её в разделе привычек."
-      : kind === "homework" ? "Как продвигается задание? Можно открыть его и выбрать посильный следующий шаг."
-        : "Как прошли последние тренировки? Можно вернуться к курсу или рассказать нам, если возникли сложности.";
-    const target = kind === "habit" ? "habits" : "course";
-    return { dueAt: quietUntil(now, info.zone, p), text: (name ? name + ", " + text[0].toLowerCase() + text.slice(1) : text),
-      reply_markup: link(kind === "habit" ? "Открыть привычки" : "На главную", target) };
+    return { dueAt: quietUntil(now, info.zone, p), ...practiceNotice(username, kind, {
+      name, phase: data.phase, habit: kind === "habit" ? currentHabits[habit.block_id].habit : undefined,
+    }) };
   }
   function settings(id) {
     const access = family.access(id);
     const user = store.account(id);
     const ownsParentOrder = store.one("SELECT id FROM orders WHERE buyer_id=? AND buyer_role='parent' LIMIT 1", id);
-    return screen("Настройки", [button("Как обращаться к вам", "account-name")], ["athlete", "shared"].includes(access?.role) && [profileButton, trainingButton],
+    return screen("Настройки", [button("Как обращаться к вам", "account-name"), button("Мои данные", "support-settings-data")], ["athlete", "shared"].includes(access?.role) && [profileButton, trainingButton],
       ["athlete", "shared"].includes(access?.role) && [prefsButton, habitButton],
-      access?.role === "parent" && [button("🔔 Уведомления родителю", "parent-notifications")],
+      access?.role === "parent" && family.sharing?.canView(id) && [button("🔔 Уведомления родителю", "parent-notifications")],
       !access && user?.audience === "athlete" && store.purchaseEligibility(id) === "available" && [buy],
-      !access && user?.audience === "adult" && (marketingEnabled || user.marketing) && [button(user.marketing ? "Отключить напоминания о курсе" : "Напомнить о курсе", user.marketing ? "marketing:off" : "marketing:ask")],
+      !access && user?.audience === "adult" && ((marketingEnabled && purchaseReminderSeries) || user.marketing) && [button(user.marketing ? "Отключить напоминания о курсе" : "Напомнить о курсе", user.marketing ? "marketing:off" : "marketing:ask")],
       ownsParentOrder && [button("Мой заказ", "my-order")],
-      access && (access.role === "parent" || access.buyer_id === id) && access.role !== "locked" && [button("👨‍👩‍👧 Семейный доступ", "family")],
-      [button("Правила курса", "rules-settings"), button("✨ Как получить максимум", "course-tips")],
-      [button("Подтверждения", "receipts"), button("Мои данные", "privacy")], [menu]);
+      access && (access.role === "parent" || access.buyer_id === id || (access.role === "athlete" && family.sharing?.state(id))) && access.role !== "locked" && [button("👨‍👩‍👧 Семейный доступ", "family")],
+      [button("📚 О курсе и документы", "settings-course")], [menu]);
   }
   function prefs(id) {
     editable(id);
@@ -327,6 +334,10 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       if (action === "telegram:block") store.run("UPDATE accounts SET marketing=0 WHERE id=?", id);
       return;
     }
+    if (action === "settings-course") return screen("📚 О курсе и документы",
+      [button("Правила курса", "rules-settings"), button("✨ Как получить максимум", "course-tips")],
+      [button("📄 Документы курса", "legal-settings"), button("Подтверждения", "receipts")],
+      [button("Назад", "settings")], [menu]);
     if (action === "settings") { if (form?.kind === "account-name" || /^(?:profile|train):/.test(form?.kind ?? "") || form?.kind === "pref:quiet") clear(); return settings(id); }
     const [, operation, key, value] = action.split(":");
     if (action === "preferences") { if (form?.kind === "pref:quiet") clear(); return prefs(id); }
@@ -342,12 +353,12 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       if (operation === "quiet") {
         editable(id);
         begin("pref:quiet");
-        return screen("Укажите тихие часы, например 21:00–09:00.", [button("Назад", "preferences")]);
+        return screen("Введите начало и конец тихих часов. Чтобы разрешить напоминания до 22:00 включительно, введите 22:01–09:00.", [button("Назад", "preferences")]);
       }
       if (action === "input") {
         const [from, to, extra] = (input ?? "").split(/\s*[-–—]\s*/).map(parseTime);
         requireThat(from !== undefined && to !== undefined && extra === undefined && (input ?? "").split(/[-–—]/).length === 2,
-          "Укажите интервал в формате 21:00–09:00.");
+          "Укажите интервал в формате 22:01–09:00.");
         setPreferences(id, { quiet_start: from, quiet_end: to });
         clear();
       }
@@ -373,20 +384,4 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
 
   }
   return { handle, plan, preparation, preferences, putHabit, mark, setPreferences, quietUntil };
-}
-
-// Static examples contain no account data and do not enqueue messages.
-export function previewNotifications() {
-  return [
-    { kind: 'training', text: 'На ближайшей тренировке можно попробовать практику из текущего блока.' },
-    { kind: 'homework', text: 'Как продвигается задание? Можно открыть его и выбрать посильный следующий шаг.' },
-    { kind: 'checkin', text: 'Как прошли последние тренировки? Можно вернуться к курсу.' },
-    { kind: 'habit', text: 'Можно уделить время практике из курса.' },
-    { kind: 'block-open', text: 'Новый блок открыт.' },
-    { kind: 'parent-block-open', text: 'Для спортсмена открыт новый блок.' },
-    { kind: 'parent-block-complete', text: 'Спортсмен завершил блок.' },
-    { kind: 'parent-inactive', text: 'Спортсмен не проявлял активности семь дней.' },
-    { kind: 'parent-weekly', text: 'Еженедельный отчёт о прохождении курса.' },
-    { kind: 'parent-course-complete', text: 'Спортсмен завершил курс.' },
-  ];
 }

@@ -1,12 +1,13 @@
+import { purchaseReminderSeries, currentPurchaseReminder } from "./purchase-reminders.mjs";
 import { machines } from "../architecture/contracts.mjs";
 import { day, minute } from "./time.mjs";
 import { migrate } from "./ui.mjs";
 
 const deliveryMachine = machines.find(machine => machine.id === "delivery");
 const transition = (from,to) => { const selected=deliveryMachine.transition(from,to); if (!selected) throw new Error("Недопустимый переход очереди."); return selected; };
-const priorities = { reply: 0, "grant-open": 0, payment: 0, "payment-invoice": 0, "payment-receipt": 0, "block-open": 1, "training-setup": 1, training: 3, homework: 3, habit: 3, checkin: 3, "parent-report": 3, "parent-progress": 3, marketing: 4 };
+const priorities = { reply: 0, "family-review": 0, "grant-open": 0, payment: 0, "payment-invoice": 0, "payment-receipt": 0, "block-open": 1, "training-setup": 1, training: 3, homework: 3, habit: 3, checkin: 3, "parent-report": 3, "parent-progress": 3, marketing: 4 };
 
-export function createOutbox(store, { authorizeReconciliation = () => false, excludedRecipient, allowedRecipients } = {}) {
+export function createOutbox(store, { authorizeReconciliation = () => false, canSendParent, excludedRecipient, allowedRecipients } = {}) {
   migrate(store, "outbox-1", `
     CREATE TABLE outbox (
       key TEXT PRIMARY KEY, recipient INTEGER NOT NULL, kind TEXT NOT NULL, priority INTEGER NOT NULL,
@@ -32,7 +33,13 @@ export function createOutbox(store, { authorizeReconciliation = () => false, exc
     }
   }
 
+  // Keep ambiguous deliveries for manual review. A retired campaign is never retried.
+  store.run(`UPDATE outbox SET status=CASE WHEN status='leased' THEN 'uncertain' ELSE 'cancelled' END,
+    leased_until=NULL WHERE kind='marketing' AND status IN ('pending','leased')
+    AND (? IS NULL OR json_extract(data,'$.series') IS NOT ?)`, purchaseReminderSeries, purchaseReminderSeries);
+
   function enqueue({ key, recipient, kind, dueAt = store.now(), expiresAt = null, data = {} }) {
+    if (kind === "marketing" && !currentPurchaseReminder(data)) return {changes:0};
     if (!Object.hasOwn(priorities, kind)) throw new Error("Неизвестный тип уведомления");
     return store.run("INSERT OR IGNORE INTO outbox (key,recipient,kind,priority,due_at,expires_at,data) VALUES (?,?,?,?,?,?,?)",
       key, recipient, kind, priorities[kind], dueAt, expiresAt, JSON.stringify(data));
@@ -75,6 +82,7 @@ export function createOutbox(store, { authorizeReconciliation = () => false, exc
       for (let index = 0; index < 8; index++) {
         const job = claim(onlyKey);
         if (!job) return;
+        if (job.kind === "marketing" && !currentPurchaseReminder(job.data)) { finish(job, "cancelled"); continue; }
         let notice;
         try {
           notice = prepare(job);
@@ -90,9 +98,12 @@ export function createOutbox(store, { authorizeReconciliation = () => false, exc
         if (recipient === excludedRecipient) { deferPreview(job, recipient); continue; }
         if (suppressed(recipient)) { finish(job, "cancelled"); continue; }
         if (notice.dueAt > store.now()) { move(job, notice.dueAt, recipient); continue; }
+        if (canSendParent && ["parent-progress","parent-report"].includes(job.kind) && !canSendParent(recipient,job.data)) {
+          finish(job, "cancelled"); continue;
+        }
         if (blocked(recipient)) { finish(job, "undeliverable"); continue; }
         try {
-          const sent = await call("sendMessage", { chat_id: recipient, text: notice.text, reply_markup: notice.reply_markup, protect_content: true });
+          const sent = await call("sendMessage", { chat_id: recipient, text: notice.text, reply_markup: notice.reply_markup, ...(job.kind === "family-review" ? {link_preview_options:{is_disabled:true}} : {}), protect_content: true });
           const t=transition("leased","sent");
           const result=store.run("UPDATE outbox SET status='sent',recipient=?,sent_at=?,message_id=?,leased_until=NULL WHERE key=? AND status='leased'",
             recipient, store.now(), sent?.message_id ?? null, job.key);
@@ -133,8 +144,10 @@ export function createOutbox(store, { authorizeReconciliation = () => false, exc
     return store.tx(() => {
       if (!authorizeReconciliation(actorId)) throw new Error("Недостаточно прав для сверки доставки.");
       if (!["sent", "retry", "cancelled"].includes(decision)) throw new Error("Неизвестное решение сверки.");
-      const job = store.one("SELECT status,key,recipient FROM outbox WHERE key=?", key);
+      const job = store.one("SELECT status,key,recipient,kind,data FROM outbox WHERE key=?", key);
       if (job?.status !== "uncertain") throw new Error("Отправка не ожидает сверки.");
+      if (decision === "retry" && job.kind === "marketing" && !currentPurchaseReminder(JSON.parse(job.data)))
+        throw new Error("Напоминания о покупке сейчас недоступны.");
       const target=decision === "retry" ? "pending" : decision;
       const t=transition("uncertain",target);
       store.run("UPDATE outbox SET status=?,leased_until=NULL WHERE key=?", target, key);

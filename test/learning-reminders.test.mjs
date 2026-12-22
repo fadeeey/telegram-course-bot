@@ -1,3 +1,4 @@
+import { legalDocuments, grantSummary } from './helpers/progress-sharing.mjs';
 import test from "node:test";
 import assert from "node:assert/strict";
 import { openLearningStore } from "../src/learning/store.mjs";
@@ -6,6 +7,7 @@ import { createProfiles } from "../src/learning/profile.mjs";
 import { createBlocks } from "../src/learning/blocks.mjs";
 import { createOutbox } from "../src/learning/outbox.mjs";
 import { createReminders } from "../src/learning/reminders.mjs";
+import { createLearningApplication } from "../src/learning/app.mjs";
 import { day } from "../src/learning/time.mjs";
 
 function setup(t) {
@@ -13,7 +15,7 @@ function setup(t) {
   const store = openLearningStore(":memory:", { secret: "fixture", now: () => now });
   t.after(() => store.close());
   const outbox = createOutbox(store);
-  const family = createFamily(store, { username: "FixtureBot" });
+  const family = createFamily(store, { legalDocuments, username: "FixtureBot" });
   const profiles = createProfiles(store, family.access);
   const media = new Map(store.config.lessons.map(({ clip }) => [clip, {}]));
   const blocks = createBlocks(store, { access: family.access, media, profile: profiles.profile, enqueue: outbox.enqueue });
@@ -192,16 +194,15 @@ test('changing time zone before delivery waits for the current local evening', a
   advance(job.due_at-store.now());await send();assert.equal(sent.length,1);assert.equal(JSON.parse(job.data).enrollment_id,member.id);
 });
 
-test('after-training follow-up defers through quiet hours and honours weekly cap', async t => {
+test('after-training follow-up never shifts through quiet hours to the next morning', async t => {
   const {store,reminders,profiles,member,sent,send,advance}=setup(t);
   store.run("UPDATE learning_catalogs SET content=json_set(content,'$.lessons[0].practiceType','training')");
-  reminders.setPreferences(1,{enabled:1});profiles.saveSlot(1,{weekday:4,start:19*60,end:20*60});
+  reminders.setPreferences(1,{enabled:1,quiet_start:21*60,quiet_end:9*60});profiles.saveSlot(1,{weekday:4,start:19*60,end:20*60});
   advance(day);reminders.plan();const job=store.one("SELECT * FROM outbox WHERE kind='training'");
-  assert.equal(job.due_at,Date.parse('2026-12-03T18:00:00Z'));assert.equal(job.expires_at,job.due_at+day);
+  assert.equal(job.due_at,Date.parse('2026-12-03T18:00:00Z'));assert.equal(job.expires_at,job.due_at+15*60_000);
   advance(job.due_at-store.now());await send();assert.equal(sent.length,0);
-  const deferred=store.one('SELECT * FROM outbox WHERE key=?',job.key);assert.equal(deferred.due_at,Date.parse('2026-12-04T06:00:00Z'));
-  for(let i=1;i<=3;i++) store.run("INSERT INTO outbox(key,recipient,kind,priority,due_at,data,status,sent_at) VALUES(?,1,'checkin',3,?,'{}','sent',?)",'cap:'+i,store.now(),store.now()-i*day);
-  advance(deferred.due_at-store.now());await send();assert.equal(sent.length,0);assert.equal(store.one('SELECT status FROM outbox WHERE key=?',job.key).status,'cancelled');
+  assert.equal(store.one('SELECT status FROM outbox WHERE key=?',job.key).status,'cancelled');
+  advance(12*60*60_000);reminders.plan();await send();assert.equal(sent.length,0);
   assert.equal(JSON.parse(job.data).enrollment_id,member.id);
 });
 
@@ -258,6 +259,7 @@ test('habit yields to a training reminder on the same day', async t => {
 function connectParent({family}) {
   const invite=family.createInvite(1), request=family.request(2,invite.token);
   family.verify(1,invite.id,request.code); family.confirm(1,request.id,request.version);
+  grantSummary(family,2);
 }
 
 test('parent receives combined weekly and inactivity report without personal content', async t => {
@@ -387,4 +389,102 @@ test("announcements follow the existing release event through the final block",a
     assert.ok(sent.at(-1).text.includes(n===5?"Финальный блок доступен к просмотру!":"Новый блок доступен к просмотру!"));
     assert.ok(sent.at(-1).reply_markup.inline_keyboard[0][0].url.endsWith("go_block_lesson-"+(n+1)));
   }
+});
+
+test('completed work during the pause never schedules calendar checkins, even with old jobs',async t=>{
+  const {store,reminders,profiles,member,blocks,outbox,sent,send,advance}=setup(t);
+  for(const weekday of [3,5])profiles.saveSlot(1,{weekday,start:19*60,end:21*60});
+  blocks.homework(1,'lesson-1','done');
+  outbox.enqueue({key:'legacy-checkin',recipient:1,kind:'checkin',data:{enrollment_id:member.id,profile_version:profiles.profile(member.id).version}});
+  for(let n=0;n<6;n++){reminders.plan();await send();advance(day);}
+  assert.deepEqual(sent,[]);
+  assert.deepEqual(store.all("SELECT status FROM outbox WHERE kind='checkin'").map(x=>x.status),['cancelled']);
+});
+
+test('training delivery rechecks current assignment, clock, profile, mute, weekly cap and opt-outs',async t=>{
+  for(const variant of ['completed','disabled','muted','cap','late','zone','removed','legacy','valid']){
+    const {store,reminders,profiles,blocks,member,sent,send,advance}=setup(t);
+    store.run("UPDATE learning_catalogs SET content=json_set(content,'$.lessons[0].practiceType','training')");
+    profiles.saveField(1,'zone','UTC+05:30');
+    const slot=profiles.saveSlot(1,{weekday:4,start:18*60,end:19*60});
+    advance(day);reminders.plan();reminders.plan();
+    const job=store.one("SELECT * FROM outbox WHERE kind='training'");
+    assert.equal(job.due_at,Date.parse('2026-12-03T14:30:00Z'));
+    if(variant==='completed')blocks.homework(1,'lesson-1','done');
+    if(variant==='disabled')reminders.setPreferences(1,{disabled:'["checkin"]'});
+    if(variant==='muted')reminders.setPreferences(1,{muted_until:job.due_at+day});
+    if(variant==='zone')profiles.saveField(1,'zone','Europe/Moscow');
+    if(variant==='removed')profiles.removeSlot(1,slot.id);
+    if(variant==='legacy')store.run("UPDATE outbox SET data=json_set(data,'$.cadence','training-v2') WHERE key=?",job.key);
+    if(variant==='cap')for(let i=1;i<=3;i++)store.run("INSERT INTO outbox(key,recipient,kind,priority,due_at,data,status,sent_at) VALUES(?,1,'habit',3,?,'{}','sent',?)",'cap:'+i,store.now(),store.now()-i*day);
+    advance(job.due_at-store.now()+(variant==='late'?16*60_000:0));await send();await send();
+    assert.equal(sent.length,variant==='valid'?1:0,variant);
+  }
+});
+
+test('default quiet hours allow the whole 22:00 minute and end at 09:00 local time', t=>{
+  const {reminders,store}=setup(t);
+  const p=reminders.preferences(1);
+  assert.equal(store.one('SELECT count(*) n FROM notification_preferences').n,0);
+  for(const [clock,muted] of [['21:59:59',false],['22:00:00',false],['22:00:59.999',false],['22:01:00',true],['08:59:59',true],['09:00:00',false]]){
+    const time=Date.parse('2026-12-02T'+clock+'+05:30');
+    assert.equal(reminders.quietUntil(time,'UTC+05:30',p)>time,muted,clock);
+  }
+  for(let i=0;i<2;i++)reminders.handle({id:1,action:'pref:toggle'});
+  assert.equal(reminders.preferences(1).quiet_start,1321);
+  assert.match(reminders.handle({id:1,action:'preferences'}).text,/22:01–09:00/);
+  const form={kind:'pref:quiet'};
+  reminders.handle({id:1,action:'input',form,input:'22:00–09:00',clear:()=>{}});
+  reminders.handle({id:1,action:'pref:kind:habit'});
+  const custom=reminders.preferences(1),at=Date.parse('2026-12-02T22:00:20+03:00');
+  assert.equal(custom.quiet_start,1320);
+  assert.ok(reminders.quietUntil(at,'Europe/Moscow',custom)>at);
+});
+
+test('parent quiet hours persist independently across notification switches',t=>{
+  const ctx=setup(t);connectParent(ctx);
+  const act=(action,extra={})=>ctx.reminders.handle({id:1,action,...extra});
+  assert.match(act('parent-notifications').text,/22:01–09:00/);
+  act('parent-pref:toggle');assert.match(act('parent-pref:toggle').text,/22:01–09:00/);
+  assert.match(act('parent-pref:quiet',{begin:()=>{}}).text,/22:01–09:00/);
+  act('input',{form:{kind:'parent-pref:quiet'},input:'21:00–09:00',clear:()=>{}});
+  assert.match(act('parent-pref:type:weekly').text,/21:00–09:00/);
+});
+
+test('training queue respects both sides of 22:01 and never sends an expired question in the morning',async t=>{
+  for(const delay of [0,59999,60000]){
+    const {store,reminders,profiles,send,sent,advance}=setup(t);
+    store.run("UPDATE learning_catalogs SET content=json_set(content,'$.lessons[0].practiceType','training')");
+    profiles.saveSlot(1,{weekday:3,start:19*60,end:21*60});
+    reminders.plan();
+    const due=Date.parse('2026-12-02T22:00:00+03:00');
+    advance(due-store.now()+delay);await send();await send();
+    assert.equal(sent.length,delay<60000?1:0);
+    advance(11*60*60_000);await send();
+    assert.equal(sent.length,delay<60000?1:0);
+    assert.equal(store.one("SELECT status FROM outbox WHERE kind='training'").status,delay<60000?'sent':'cancelled');
+  }
+});
+
+test('background worker dispatches once on its first 15-second tick after 22:00',async t=>{
+  let now=Date.parse('2026-12-02T17:00:00+03:00');
+  const app=createLearningApplication(':memory:',{secret:'fixture',enabled:true,now:()=>now,media:new Map([['lesson-1',{}]])});
+  t.after(()=>app.close());
+  app.store.observe({id:1});
+  app.store.pay(1,app.store.checkout(1,{buyerRole:'athlete'}).id);
+  app.store.run("UPDATE learning_catalogs SET content=json_set(content,'$.lessons[0].practiceType','training')");
+  app.blocks.open(1,'lesson-1');app.blocks.watch(1,'lesson-1');
+  app.profiles.saveSlot(1,{weekday:3,start:19*60,end:21*60});
+  now=Date.parse('2026-12-02T21:59:55+03:00');
+  t.mock.timers.enable({apis:['setInterval']});
+  const sent=[];
+  const stop=app.startWorker(async(_,body)=>{sent.push(body.text);return {message_id:123};});
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  try {
+    await flush();assert.deepEqual(sent,[]);
+    now+=15000;t.mock.timers.tick(15000);await flush();
+    assert.match(sent[0],/Как прошла тренировка/);
+    now+=15000;t.mock.timers.tick(15000);await flush();
+    assert.equal(sent.length,1);
+  } finally {await stop();}
 });

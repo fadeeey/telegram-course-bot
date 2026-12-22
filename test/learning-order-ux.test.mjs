@@ -15,8 +15,9 @@ test('owner-only order and rules have safe navigation', t=>{
     assert.ok(!buttons(app.handle(id,'settings')).some(b=>b.callback_data==='my-order'));
     const denied=app.handle(id,'my-order'); assert.match(denied.text,/Заказ не найден/); assert.doesNotMatch(denied.text,/399|Оплачен/);
   }
-  assert.ok(buttons(app.handle(1,'settings')).some(b=>b.callback_data==='rules-settings'));
-  assert.ok(buttons(app.handle(1,'rules-settings')).some(b=>b.callback_data==='settings'));
+  assert.ok(buttons(app.handle(1,'settings')).some(b=>b.callback_data==='settings-course'));
+  assert.ok(buttons(app.handle(1,'settings-course')).some(b=>b.callback_data==='rules-settings'));
+  assert.ok(buttons(app.handle(1,'rules-settings')).some(b=>b.callback_data==='settings-course'));
 });
 
 test('rules and free video have safe navigation', t=>{
@@ -89,7 +90,7 @@ test('после покупки родитель выбирает способ �
   flow(id,'start');const order=app.store.checkout(id,{buyerRole:'parent'});const paid=flow(id,'pay-parent:'+order.id);
   assert.ok(flat(paid).some(b=>b.callback_data==='family-choose:shared'));
   assert.ok(flat(paid).some(b=>b.callback_data==='family-choose:invite'));
-  const invite=flow(id,'family-choose:invite');assert.match(invite.text,/сохранённого общего прогресса/);
+  const invite=flow(id,'family-choose:invite');assert.match(invite.text,/сохранённого места/);
   assert.ok(flat(invite).some(b=>b.callback_data==='course'));
   assert.match(flow(id,'purchase-complete').text,/Выберите/);
   assert.equal(app.store.one('SELECT count(*) n FROM payments').n,1);

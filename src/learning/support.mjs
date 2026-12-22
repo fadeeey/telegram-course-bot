@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { button, help, menu, migrate, requireThat, screen } from './ui.mjs';
 import { legalScreen } from './legal.mjs';
 const categories={general:'Обращение в поддержку',psychology:'Вопрос психологу',difficulty:'Сложности с прохождением',technical:'Технический вопрос',organization:'Организационный вопрос',feedback:'Отзыв'};
-export function createSupport(store,{family,outbox,adminIds=new Set(),draftProvider,homeworkView,legalDocuments}={}){
+export function createSupport(store,{family,outbox,adminIds=new Set(),ownerIds=new Set(),draftProvider,homeworkView,legalDocuments}={}){
   const {one,all,run,tx,now}=store;
   migrate(store,'support-1',`
     CREATE TABLE support_roles(account_id INTEGER NOT NULL,role TEXT NOT NULL,PRIMARY KEY(account_id,role)) STRICT;
@@ -13,7 +13,10 @@ export function createSupport(store,{family,outbox,adminIds=new Set(),draftProvi
     CREATE TABLE deletion_requests(id TEXT PRIMARY KEY,account_id INTEGER NOT NULL REFERENCES accounts(id),status TEXT NOT NULL,created_at INTEGER NOT NULL,resolved_at INTEGER) STRICT;
     CREATE UNIQUE INDEX deletion_active ON deletion_requests(account_id) WHERE status='requested';
   `);
-  const authorized=(id,role='support')=>adminIds.has(id)||Boolean(one('SELECT 1 FROM support_roles WHERE account_id=? AND role=?',id,role));
+  const authorized=(id,role='support')=>adminIds.has(id)||(role==='support'&&ownerIds.has(id))||Boolean(one('SELECT 1 FROM support_roles WHERE account_id=? AND role=?',id,role));
+  const openCount = id => one("SELECT count(*) n FROM support_tickets WHERE status='open' AND author_id<>? AND (category<>'psychology' OR ?)", id, Number(authorized(id,'psychology'))).n;
+  const states = {open:'Новое', assigned:'В работе', answered:'Есть ответ', closed:'Закрыто'};
+  const deliveryStates = {pending:'в очереди', leased:'отправляется', undeliverable:'не доставлено', sent:'отправлено', cancelled:'отменено', uncertain:'нужна сверка', failed:'ошибка'};
   const roleFor=t=>t.category==='psychology'?'psychology':'support';
   const admin=(id,role='support')=>requireThat(authorized(id,role),'Этот раздел доступен уполномоченному сотруднику.');
   const textValue=text=>{requireThat(typeof text==='string'&&text.trim().length>0&&text.length<=3500,'Введите сообщение длиной от 1 до 3500 символов.');return text.trim();};
@@ -23,7 +26,7 @@ export function createSupport(store,{family,outbox,adminIds=new Set(),draftProvi
   function followup(id,tid,text){return tx(()=>{const t=ticket(id,tid);requireThat(t.author_id===id,'Продолжить переписку может автор.');run('INSERT INTO ticket_messages VALUES(?,?,?,?,?,?)',randomUUID(),tid,id,textValue(text),now(),'inbound');run("UPDATE support_tickets SET status='open',updated_at=? WHERE id=?",now(),tid);audit(id,'followup',tid);return ticket(id,tid);});}
   function preview(id,tid,text){return tx(()=>{const t=ticket(id,tid);admin(id,roleFor(t));requireThat(t.status!=='closed','Обращение закрыто. Сначала откройте его.');const did=randomUUID();run('INSERT INTO support_drafts VALUES(?,?,?,?,?,NULL)',did,tid,id,textValue(text),now());audit(id,'reply_preview',tid);return one('SELECT * FROM support_drafts WHERE id=?',did);});}
   function reply(id,did){return tx(()=>{const draft=one('SELECT * FROM support_drafts WHERE id=?',did);requireThat(draft?.admin_id===id,'Предпросмотр принадлежит другому сотруднику.');const t=ticket(id,draft.ticket_id);admin(id,roleFor(t));if(draft.sent_message_id)return one('SELECT * FROM ticket_messages WHERE id=?',draft.sent_message_id);requireThat(t.status!=='closed','Обращение закрыто.');const mid=randomUUID();run('INSERT INTO ticket_messages VALUES(?,?,?,?,?,?)',mid,t.id,id,draft.text,now(),'outbound');run('UPDATE support_drafts SET sent_message_id=? WHERE id=?',mid,did);run("UPDATE support_tickets SET status='answered',assigned_id=?,updated_at=? WHERE id=?",id,now(),t.id);const result=outbox.enqueue({key:`support-reply:${mid}`,recipient:t.author_id,kind:'reply',dueAt:now(),data:{message_id:mid}});requireThat(!result?.then,'Ответ должен сохраняться синхронно.');audit(id,'reply_sent',t.id);store.event('support_replied',id,{ticket_id:t.id,message_id:mid});return one('SELECT * FROM ticket_messages WHERE id=?',mid);});}
-  function preparation(job){if(job.kind!=='reply')return;const m=one("SELECT * FROM ticket_messages WHERE id=? AND direction='outbound'",job.data?.message_id);if(!m)return;const t=one('SELECT * FROM support_tickets WHERE id=?',m.ticket_id);if(!t||!authorized(m.author_id,roleFor(t))||t.author_id!==job.recipient)return;if(one('SELECT id FROM deletion_requests WHERE account_id=?',t.author_id))return;return {recipient:t.author_id,ticketId:t.id,text:"Поддержка ответила",reply_markup:{inline_keyboard:[[button("Открыть обращение","support-ticket:"+t.id)]]}};}
+  function preparation(job){if(job.kind!=='reply')return;const m=one("SELECT * FROM ticket_messages WHERE id=? AND direction='outbound'",job.data?.message_id);if(!m)return;const t=one('SELECT * FROM support_tickets WHERE id=?',m.ticket_id);if(!t||!authorized(m.author_id,roleFor(t))||t.author_id!==job.recipient)return;if(one('SELECT id FROM deletion_requests WHERE account_id=?',t.author_id))return;return {recipient:t.author_id,ticketId:t.id,text:t.category==="psychology"?"Поддержка ответила":"Поддержка ответила · №"+t.id.slice(0,8)+"\n\n"+m.text,reply_markup:{inline_keyboard:[[button("Открыть обращение","support-ticket:"+t.id)]]}};}
   function setState(id,tid,status){return tx(()=>{const t=ticket(id,tid);admin(id,roleFor(t));requireThat(['open','assigned','answered','closed'].includes(status),'Неизвестное состояние.');run('UPDATE support_tickets SET status=?,assigned_id=?,updated_at=? WHERE id=?',status,id,now(),tid);audit(id,`state:${status}`,tid);return ticket(id,tid);});}
   function requestDeletion(id){return tx(()=>{requireThat(store.account(id),'Аккаунт не найден.');let request=one("SELECT * FROM deletion_requests WHERE account_id=? AND status='requested'",id);if(request)return request;const rid=randomUUID();run('INSERT INTO deletion_requests VALUES(?,?,?,?,NULL)',rid,id,'requested',now());run('UPDATE accounts SET marketing=0 WHERE id=?',id);if(one("SELECT name FROM sqlite_master WHERE type='table' AND name='notification_preferences'"))run('UPDATE notification_preferences SET enabled=0 WHERE account_id=?',id);if(one("SELECT name FROM sqlite_master WHERE type='table' AND name='outbox'"))run("UPDATE outbox SET status='cancelled' WHERE recipient=? AND status IN ('pending','leased','retry','sending')",id);audit(id,'deletion_requested',rid);return one('SELECT * FROM deletion_requests WHERE id=?',rid);});}
   function resolveDeletion(id,rid){return tx(()=>{admin(id,'orders');const r=one('SELECT * FROM deletion_requests WHERE id=?',rid);requireThat(r,'Запрос не найден.');run("UPDATE deletion_requests SET status='reviewed',resolved_at=COALESCE(resolved_at,?) WHERE id=?",now(),rid);audit(id,'deletion_reviewed',rid);return one('SELECT * FROM deletion_requests WHERE id=?',rid);});}
@@ -53,11 +56,12 @@ export function createSupport(store,{family,outbox,adminIds=new Set(),draftProvi
       run("DELETE FROM support_tickets WHERE author_id=?", subject);
       run("DELETE FROM events WHERE account_id=?", subject);
       run("DELETE FROM promo_attempts WHERE buyer_id=?", subject);
+      if (tableExists("progress_decisions")) run("DELETE FROM progress_decisions WHERE athlete_id=? OR parent_id=?",subject,subject);
       if (tableExists("family_requests")) run("DELETE FROM family_requests WHERE account_id=?", subject);
       if (tableExists("notification_preferences")) run("DELETE FROM notification_preferences WHERE account_id=?", subject);
       if (tableExists("decline_reasons")) run("DELETE FROM decline_reasons WHERE account_id=?", subject);
       if (tableExists("learning_forms")) run("DELETE FROM learning_forms WHERE account_id=?", subject);
-      for (const table of ["learning_address", "learning_rules_pending", "learning_rules_acceptance"]) {
+      for (const table of ["learning_address", "learning_rules_pending", "learning_rules_acceptance", "beta_choices", "beta_steps"]) {
         if (tableExists(table)) run(`DELETE FROM ${table} WHERE account_id=?`, subject);
       }
       if (tableExists("outbox_temporary_history")) run("DELETE FROM outbox_temporary_history WHERE recipient=?", subject);
@@ -80,39 +84,43 @@ export function createSupport(store,{family,outbox,adminIds=new Set(),draftProvi
   function listFor(id, staff, requestedPage = 0, token) {
     if (staff) requireThat(["support", "psychology", "orders"].some((role) => authorized(id, role)), "Админка доступна только сотруднику.");
     const tickets = staff
-      ? all("SELECT * FROM support_tickets ORDER BY updated_at DESC").filter((item) => authorized(id, roleFor(item)))
+      ? all("SELECT * FROM support_tickets ORDER BY (status='open') DESC,updated_at DESC,rowid DESC").filter((item) => item.author_id !== id && authorized(id, roleFor(item)))
       : all("SELECT * FROM support_tickets WHERE author_id=? ORDER BY updated_at DESC", id);
     const page = Math.min(requestedPage, Math.max(0, Math.ceil(tickets.length / 12) - 1));
     const prefix = staff ? "support-admin-list:" : "support-my-list:";
-    return screen(staff ? "Обращения и запросы" : "Мои обращения",
+    return screen((staff ? "Обращения и запросы" : "Мои обращения") + (tickets.length ? "" : "\n\nОбращений пока нет."),
       staff && authorized(id, "orders") && [button("Статистика и промокоды", "staff-stats"), button("Семейные привязки", "support-families")],
       staff && authorized(id, "orders") && [button("Запросы удаления", "support-deletions")],
-      ...tickets.slice(page * 12, page * 12 + 12).map((item) => [button((staff ? item.id.slice(0, 8) + " · " : "") +
-        categories[item.category] + " · " + item.status, (token ? "support-c:" + token + ":" : "support-ticket:") + item.id)]),
+      ...tickets.slice(page * 12, page * 12 + 12).map((item) => [button("№" + item.id.slice(0, 8) + " · " +
+        categories[item.category] + " · " + states[item.status], (token ? "support-c:" + token + ":" : "support-ticket:") + item.id)]),
       [page > 0 && button("Предыдущая", (token ? "support-list:" + token + ":" : prefix) + (page - 1)), tickets.length > (page + 1) * 12 && button("Дальше", (token ? "support-list:" + token + ":" : prefix) + (page + 1))].filter(Boolean),
-      [button("Назад", token ? "support-category:" + token : staff ? "settings" : "help"), menu]);
+      [button("Назад", token ? "support-category:" + token : staff ? (ownerIds.has(id) ? "owner:home" : "settings") : "help"), menu]);
   }
   function showTicket(id, tid, requestedPage, token, listPage = 0) {
     const t = ticket(id, tid), staff = t.author_id !== id && authorized(id, roleFor(t));
     const page = Math.min(t.messages.length - 1, Math.max(0, requestedPage ?? t.messages.length - 1));
     const message = t.messages[page];
     const delivery = staff ? one("SELECT status FROM outbox WHERE key=?", "support-reply:" + message.id)?.status : undefined;
-    return screen(categories[t.category] + " · " + (page + 1) + "/" + t.messages.length + "\n\n" +
-      (message.direction === "inbound" ? "Автор: " : "Ответ: ") + message.text + (delivery ? "\n\nДоставка: " + delivery : ""),
+    return screen("№" + tid.slice(0,8) + " · " + states[t.status] + "\n" + categories[t.category] + " · " + (page + 1) + "/" + t.messages.length + "\n\n" +
+      (message.direction === "inbound" ? "Автор: " : "Ответ: ") + message.text + (delivery ? "\n\nДоставка: " + (deliveryStates[delivery] ?? delivery) : ""),
     [page > 0 && button("Предыдущая", (token ? "support-cpage:" + token + ":" : "support-page:" + tid + ":") + (page - 1)),
       page < t.messages.length - 1 && button("Дальше", (token ? "support-cpage:" + token + ":" : "support-page:" + tid + ":") + (page + 1))].filter(Boolean),
     ...(staff && delivery === "uncertain" && authorized(id, "orders") ? [[button("Сверить доставку", "support-reconcile:" + message.id)]] : []),
-    ...(staff ? [[button("Ответить", "support-reply:" + tid)], [button("Взять в работу", "support-assign:" + tid),
+    ...(staff ? t.status === 'closed' ? [[button("Открыть заново", "support-assign:" + tid)]] : [[button("Ответить", "support-reply:" + tid)], [button("Взять в работу", "support-assign:" + tid),
       button("Закрыть", "support-close:" + tid)]] : [[button("Продолжить диалог", token ? "support-cmore:" + token + ":" + tid : "support-more:" + tid)]]),
     [button("Назад", token ? "support-list:" + token + ":" + listPage : staff ? "support-admin-list:0" : "tickets"), menu]);
   }
   function handle({id,action,input,form,begin,clear,context={}}){
-    const legal = action === 'legal' || action.startsWith('legal:');
+    const legal = action === 'documents' || /^legal(?:-settings)?(?::|$)/.test(action);
     const relevant=legal||['help','tickets','admin','privacy'].includes(action)||action.startsWith('support-')||(action==='input'&&form?.kind?.startsWith('support-'));
     if(!relevant)return;requireThat(!context.chatType||context.chatType==='private','Обращения доступны только в личном чате.');requireThat(!context.chat?.type||context.chat.type==='private','Обращения доступны только в личном чате.');
-    if (legal) return legalScreen(legalDocuments?.(), action);
+    requireThat((!context.chat || context.chat.id===id) && (!context.user || (context.user.id===id && !context.user.is_bot)), 'Откройте личный чат с ботом.');
+    if (ownerIds.has(id) && (action.startsWith('support-') || form?.kind?.startsWith('support-'))) {
+      requireThat(context.chatType === 'private', 'Откройте личный чат с ботом.');
+    }
+    if (legal) return legalScreen(legalDocuments?.(), action === 'documents' ? 'legal' : action);
     const categoryScreen = token => screen('Поддержка поможет с общими, техническими и организационными вопросами. На общем аккаунте историю обращений видят все, у кого есть к нему доступ.',[button('Написать в поддержку',`support-ask${token?':'+token:''}`)],[button('Мои обращения',token?`support-list:${token}:0`:'tickets')],[button('Данные и удаление',token?`support-privacy:${token}`:'privacy')],...(token?[[button('Назад',`support-back:${token}`)]]:[]),
-      !token && legalDocuments?.()?.status === 'approved' && [button('📄 Документы курса','legal')],[menu]);
+      !token && [button('📄 Документы курса','legal')],[menu]);
     const stale = () => screen('Этот экран устарел. Откройте актуальное меню.',[menu]);
     const validContext = token => {
       if(!token || !['support-homework','support-more'].includes(form?.kind) || form.token!==token || !form.blockId || !form.enrollmentId) return false;
@@ -120,7 +128,7 @@ export function createSupport(store,{family,outbox,adminIds=new Set(),draftProvi
       return true;
     };
     const contextData = () => ({blockId:form.blockId,enrollmentId:form.enrollmentId,token:form.token});
-    const privacyScreen = token => screen('Можно зарегистрировать запрос на удаление данных. Рассылки остановятся сразу. Сотрудник согласует удаление личного содержимого и необходимые сроки хранения платёжных записей. Это не автоматическое подтверждение удаления.',[button('Запросить удаление данных',token?'support-cdelete:'+token:'support-delete','danger')],[button('Назад',token?'support-category:'+token:'help')],[menu]);
+    const privacyScreen = (token, settings = false) => screen('Можно зарегистрировать запрос на удаление данных. Рассылки остановятся сразу. Сотрудник согласует удаление личного содержимого и необходимые сроки хранения платёжных записей. Это не автоматическое подтверждение удаления.',[button('Запросить удаление данных',token?'support-cdelete:'+token:settings?'support-settings-delete':'support-delete','danger')],[button('Назад',token?'support-category:'+token:settings?'settings':'help')],[menu]);
     if(action==='help'){clear();return categoryScreen();}
     if(action.startsWith('support-homework:')){
       const blockId=action.slice('support-homework:'.length), result=homeworkView?.(id,blockId);
@@ -147,8 +155,9 @@ export function createSupport(store,{family,outbox,adminIds=new Set(),draftProvi
       if(form.token){requireThat(homeworkView?.(id,form.blockId,form.enrollmentId),'Задание недоступно. Откройте актуальный экран курса.');begin('support-homework',{blockId:form.blockId,enrollmentId:form.enrollmentId,token:form.token});return categoryScreen(form.token);}
       clear();return categoryScreen();
     }
+    if(action==='support-settings-data')return privacyScreen(undefined,true);
     if(action==='privacy')return privacyScreen();
-    if(action==='support-delete')return screen('Подтвердите запрос. Напоминания для этого аккаунта будут остановлены.',[button('Подтвердить запрос','support-delete-confirm','danger')],[button('Назад','privacy')],[menu]);
+    if(action==='support-delete'||action==='support-settings-delete')return screen('Подтвердите запрос. Напоминания для этого аккаунта будут остановлены.',[button('Подтвердить запрос','support-delete-confirm','danger')],[button('Назад',action==='support-settings-delete'?'support-settings-data':'privacy')],[menu]);
     if(action==='support-delete-confirm'){requestDeletion(id);return screen('Запрос зарегистрирован. Рассылки для этого аккаунта остановлены. Сотрудник должен проверить и выполнить удаление по согласованным правилам.',[menu]);}
     if(action==='tickets')return listFor(id,false);
     if(action==='admin')return listFor(id,true);
@@ -205,8 +214,24 @@ export function createSupport(store,{family,outbox,adminIds=new Set(),draftProvi
     if(op==='support-ticket'){if(form?.kind==='support-more' && form.ticketId===key)clear();return showTicket(id,key);}
     if(op==='support-page' && /^\d{1,6}$/.test(page ?? "")) return showTicket(id,key,Number(page));
     if(op==='support-more'){const t=ticket(id,key);requireThat(t.author_id===id,'Диалог доступен автору.');begin('support-more',{ticketId:key});return screen('Отправьте продолжение обращения.',[button('Назад','support-ticket:'+key)]);}
-    if(op==='support-reply'){const t=ticket(id,key);admin(id,roleFor(t));begin('support-reply',{ticketId:key});return screen('Введите ответ. Затем проверьте предпросмотр перед отправкой.',[button('Отмена','cancel')]);}
-    if(op==='support-send'){reply(id,key);return screen('Ответ сохранён и поставлен в очередь. Статус доставки доступен в очереди.',[button('Админка','support-admin-list:0')]);}
+    if (op === 'support-reply') {
+      const t = ticket(id, key);
+      admin(id, roleFor(t));
+      requireThat(t.author_id !== id && t.status !== 'closed', 'Нельзя ответить на это обращение.');
+      begin('support-reply', { ticketId: key, last: t.messages.at(-1).id });
+      return screen('Введите ответ на обращение №' + key.slice(0,8) + '. Перед отправкой вы сможете его проверить.',
+        [button('Отмена', 'support-ticket:' + key)]);
+    }
+    if (op === 'support-send') {
+      requireThat(form?.kind === 'support-confirm' && form.draftId === key, 'Подтверждение устарело.');
+      const t = ticket(id, form.ticketId);
+      requireThat(t.messages.at(-1).id === form.last && t.status === form.status && t.assigned_id === form.assigned,
+        'Диалог изменился. Откройте обращение заново.');
+      reply(id, key);
+      clear();
+      return screen('Ответ на обращение №' + t.id.slice(0,8) + ' в очереди на отправку.',
+        [button('Открыть обращение', 'support-ticket:' + t.id)], [button('Все обращения', 'support-admin-list:0')]);
+    }
     if(op==='support-close'||op==='support-assign'){setState(id,key,op==='support-close'?'closed':'assigned');return showTicket(id,key);}
     if(op==='support-deletion'){admin(id,'orders');const r=one('SELECT * FROM deletion_requests WHERE id=?',key);requireThat(r,'Запрос не найден.');return screen(`Запрос удаления аккаунта ${r.account_id}. Требуется ручная проверка содержания, согласий и сроков хранения. Отметка означает проверку запроса, а не удаление данных.`,[button('Отметить проверенным',`support-resolve:${key}`)],[button('Админка','support-admin-list:0')]);}
     if(op==='support-resolve'){resolveDeletion(id,key);return screen('Запрос отмечен проверенным. Удаление личных данных и прекращение доступа требуют отдельного подтверждения. Платёжная запись остаётся.',
@@ -222,8 +247,16 @@ export function createSupport(store,{family,outbox,adminIds=new Set(),draftProvi
       if(form.kind==='support-new'){clear();return categoryScreen();}
       if(form.kind==='support-ask'){const t=create(id,'general',input);clear();return showTicket(id,t.id);}
       if(form.kind==='support-more'){if(form.token){if(!validContext(form.token))return stale();followup(id,form.ticketId,input);const token=form.token,tid=form.ticketId,listPage=form.listPage??0;begin('support-homework',{...contextData(),ticketId:tid,listPage});return showTicket(id,tid,undefined,token,listPage);}followup(id,form.ticketId,input);clear();return showTicket(id,form.ticketId);}
-      if(form.kind==='support-reply'){const d=preview(id,form.ticketId,input);clear();return screen(`Предпросмотр ответа\n\n${d.text}`,[button('Отправить',`support-send:${d.id}`,'success')],[button('Отмена','cancel')]);}
+      if (form.kind === 'support-reply') {
+        const t = ticket(id, form.ticketId);
+        requireThat(t.messages.at(-1).id === form.last, 'В диалоге новое сообщение. Откройте обращение заново.');
+        const d = preview(id, t.id, input);
+        begin('support-confirm', { ticketId:t.id, last:form.last, draftId:d.id, status:t.status, assigned:t.assigned_id });
+        return screen('Предпросмотр ответа · №' + t.id.slice(0,8) + '\n\n' + d.text,
+          [button('Отправить', 'support-send:' + d.id, 'success')], [button('Отмена', 'support-ticket:' + t.id)]);
+      }
+      if (form.kind === 'support-confirm') return screen('Проверьте ответ или откройте обращение заново.', [button('Открыть обращение', 'support-ticket:' + form.ticketId)]);
     }
   }
-  return {handle,preparation,authorized,create,ticket,followup,preview,reply,setState,requestDeletion,resolveDeletion,erase,repair,suggestDraft,draftEnabled:typeof draftProvider==='function'};
+  return {handle,preparation,authorized,openCount,create,ticket,followup,preview,reply,setState,requestDeletion,resolveDeletion,erase,repair,suggestDraft,draftEnabled:typeof draftProvider==='function'};
 }

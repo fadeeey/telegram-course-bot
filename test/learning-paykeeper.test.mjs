@@ -9,13 +9,13 @@ import { createLearningPaymentServer } from '../src/learning/payment-server.mjs'
 
 const secret = 'notice-secret';
 const md5 = x => createHash('md5').update(x).digest('hex');
-function setup(path, now = () => 1000000) {
+function setup(path, now = () => 1000000, onTiming) {
   let invoice, payment, sequence = 41;
   const client = { async createInvoice(value) { invoice = value; const id = String(++sequence); return { id, url: 'https://sandbox.example/bill/' + id }; },
     async findInvoices() { return []; }, linkFor: id => 'https://sandbox.example/bill/' + id,
     async invoice() { return { id: '42', orderid: invoice.ref, clientid: invoice.client, pay_amount: (invoice.amount / 100).toFixed(2), paymentid: payment?.id }; },
     async payment() { return payment; } };
-  const app = createLearningApplication(path, { secret: 'local', botId: 1, now, payment: { mode: 'sandbox', terminal: 'https://sandbox.example/', client, secret } });
+  const app = createLearningApplication(path, { secret: 'local', botId: 1, now, payment: { mode: 'sandbox', terminal: 'https://sandbox.example/', client, secret, onTiming } });
   return { app, client, setInvoice: v => invoice = v, setPayment: v => payment = v };
 }
 function notice(invoice, id = '55', sum = (invoice.amount / 100).toFixed(2)) {
@@ -634,4 +634,44 @@ test('checking from the active menu retires the other invoice message after conf
   const calls=[];
   await app.checkPayment(10,'provider-parent:'+order.id, async()=>({message_id:300}),async(method,body)=>calls.push({method,body}));
   assert.deepEqual(calls,[{method:'editMessageReplyMarkup',body:{chat_id:10,message_id:201,reply_markup:{inline_keyboard:[]}}}]);
+});
+
+test('timings separate provider and SQLite without including identifiers, payloads or exceptions',async t=>{
+  let now=1000000;const timings=[];
+  const {app,client,setPayment}=setup(':memory:',()=>now,event=>timings.push(event));t.after(()=>app.close());
+  const {order,invoice}=await prepare(app);
+  const original=client.invoice;
+  client.invoice=async()=>{throw Error('sensitive provider response');};
+  await assert.rejects(app.payments.refresh(10,order.id));
+  assert.equal(timings.at(-1).ok,false);
+  client.invoice=original;setPayment(snapshot(invoice));now+=15000;
+  const offset=timings.length;
+  await app.payments.reconcile();
+  assert.equal(timings.slice(offset).filter(v=>v.operation==='provider.invoice').length,1);
+  assert.equal(timings.slice(offset).filter(v=>v.operation==='provider.payment').length,1);
+  for(const name of ['provider.createInvoice','sqlite.saveInvoice','sqlite.verify'])assert.ok(timings.some(x=>x.operation===name));
+  for(const timing of timings){
+    assert.deepEqual(Object.keys(timing).sort(),['durationMs','ok','operation']);
+    assert.ok(Number.isInteger(timing.durationMs)&&timing.durationMs>=0);
+  }
+  assert.doesNotMatch(JSON.stringify(timings),/sensitive|https|KURS-/);
+});
+
+test('worker delivers the invoice while a subsequent provider check is still blocked',async()=>{
+  const {app,client}=setup(':memory:');
+  let unblock,stop;
+  const blocked=new Promise(resolve=>{unblock=resolve;});
+  let checking; const started=new Promise(resolve=>{checking=resolve;});
+  client.invoice=async()=>{checking();await blocked;return {};};
+  const delivered=[];
+  try {
+    await app.handle(10,'start');await app.handle(10,'checkout');
+    const order=app.store.pendingOrder(10);
+    await app.handle(10,'buy-role:'+order.id+':parent');
+    await app.handle(10,'provider-parent:'+order.id);
+    stop=app.startWorker(async(method,body)=>{delivered.push(body);return {message_id:123};},60000);
+    await started;await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(delivered.length,1);
+    assert.match(delivered[0].text,/Счёт готов/);
+  } finally { unblock();await stop?.();app.close(); }
 });

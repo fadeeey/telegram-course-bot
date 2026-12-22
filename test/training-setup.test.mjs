@@ -146,7 +146,7 @@ test('one-shot setup reminder respects settings, existing schedules, access and 
 });
 
 test('setup reminder observes quiet hours and never backfills old paid enrollments', async () => {
-  let now=Date.parse('2026-12-01T19:00:00Z');const app=createLearningApplication(':memory:',{secret:'fixture',username:'FixtureBot',enabled:false,now:()=>now});
+  let now=Date.parse('2026-12-01T19:01:00Z');const app=createLearningApplication(':memory:',{secret:'fixture',username:'FixtureBot',enabled:false,now:()=>now});
   try {
     purchased(app,1);app.store.observe({id:2});const old=app.store.checkout(2,{buyerRole:'athlete'});app.store.pay(2,old.id);
     app.handle(2,'purchase-complete');app.reminders.plan();assert.equal(app.store.one("SELECT count(*) n FROM outbox WHERE kind='training-setup'").n,1);

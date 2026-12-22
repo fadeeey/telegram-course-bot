@@ -1,3 +1,4 @@
+import { purchaseReminderSeries } from "../learning/purchase-reminders.mjs";
 import { validateLiveTest } from './live-test.mjs';
 import { validateLive } from './live.mjs';
 export { validateLive } from './live.mjs';
@@ -104,5 +105,5 @@ export function learningOwnerIds(value = '') {
 }
 
 export function learningNotificationSettings(value) {
-  return { remindersEnabled: [undefined, '', '1'].includes(value), marketingEnabled: value === '1' };
+  return { remindersEnabled: [undefined, '', '1'].includes(value), marketingEnabled: value === '1' && Boolean(purchaseReminderSeries) };
 }
