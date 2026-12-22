@@ -22,10 +22,10 @@ test('preview catalogue excludes inactive series, manual replies, stale question
     const views = buttons(show('owner:previews')).filter(b=>b.callback_data.startsWith('owner:preview:'));
     const keys = views.map(b=>b.callback_data.slice(14));
     assert.equal(keys.includes('training'),remindersEnabled);
-    assert.equal(keys.filter(k=>k.startsWith('marketing')).length,remindersEnabled && enabled ? 2 : 0);
+    assert.equal(keys.filter(k=>k.startsWith('marketing')).length,0);
     assert.equal(keys.filter(k=>k.startsWith('block-')).length,5);
     assert.equal(keys.filter(k=>k.startsWith('parent-')).length,remindersEnabled ? 5 : 0);
-    for(const key of ['reply','checkin','start','demo','settings','payment-options','legacy-sandbox-payment']) {
+    for(const key of ['marketing','marketing-next','reply','checkin','start','demo','settings','payment-options','legacy-sandbox-payment']) {
       assert.ok(!keys.includes(key));
       assert.ok(!show('owner:preview:'+key).notificationPreview);
     }
@@ -82,7 +82,7 @@ test('Telegram sends separate protected samples only to owner and acknowledges e
   await handle({message:{chat,from:owner,text:'/admin'}});
   await tap(menu,buttons(menu).find(b=>b.callback_data==='owner:previews').callback_data);
   const items=buttons(menu).filter(b=>b.callback_data.startsWith('owner:preview:'));
-  assert.equal(items.length,22);
+  assert.equal(items.length,20);
   const snapshot=()=>['events','orders','outbox','learning_forms','learning_owner_audit','accounts'].map(table=>app.store.all('SELECT * FROM '+table));
   const before=snapshot();
   for(const item of items){

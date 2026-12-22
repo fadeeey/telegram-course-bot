@@ -1,3 +1,4 @@
+import { purchaseReminderSeries } from "./purchase-reminders.mjs";
 import { button, help, menu, migrate, money, requireThat, screen } from "./ui.mjs";
 
 const reasons = {
@@ -17,7 +18,7 @@ export function createAudience(store, { family, authorize, enabled = false }) {
       reason TEXT NOT NULL, recorded_at INTEGER NOT NULL
     ) STRICT;
   `);
-  const canOptIn = (id) => enabled && store.account(id)?.audience !== "athlete" && !family.access(id) && !family.hasInviteHistory(id);
+  const canOptIn = (id) => enabled && purchaseReminderSeries && store.account(id)?.audience !== "athlete" && !family.access(id) && !family.hasInviteHistory(id);
   function cancelCampaign(id) {
     store.run("UPDATE accounts SET marketing=0 WHERE id=?", id);
     store.run("UPDATE outbox SET status='cancelled' WHERE kind='marketing' AND recipient=? AND status='pending'", id);
@@ -56,15 +57,17 @@ export function createAudience(store, { family, authorize, enabled = false }) {
       cancelCampaign(id);
       return screen("Напоминания о покупке отключены.", [settings, menu]);
     }
-    if (action === "marketing:ask" || action === "marketing:on") {
-      if (!enabled) return screen("Напоминания о покупке сейчас недоступны.", [settings, menu]);
+    if (action === "marketing:ask" || action === "marketing:on" || action.startsWith("marketing:on:")) {
+      const optIn = "marketing:on:" + purchaseReminderSeries;
+      if (!enabled || !purchaseReminderSeries || (action !== "marketing:ask" && action !== optIn))
+        return screen("Напоминания о покупке сейчас недоступны.", [settings, menu]);
       requireThat(canOptIn(id), "Напоминания о покупке доступны только взрослому покупателю до покупки.");
       if (action === "marketing:ask") return screen("Можно включить два напоминания о курсе. Отключить их можно в «Настройках».",
-        [button(store.account(id)?.audience === "adult" ? "Включить напоминания" : "Я взрослый · включить", "marketing:on", "success")],
+        [button(store.account(id)?.audience === "adult" ? "Включить напоминания" : "Я взрослый · включить", optIn, "success")],
         [menu, settings]);
-      if (!store.account(id).marketing) {
+      if (!store.account(id).marketing || !store.one("SELECT 1 FROM events WHERE account_id=? AND type='marketing_optin' AND json_extract(data,'$.series')=?", id, purchaseReminderSeries)) {
         store.run("UPDATE accounts SET audience='adult',marketing=1 WHERE id=?", id);
-        store.event("marketing_optin", id);
+        store.event("marketing_optin", id, { series: purchaseReminderSeries });
       }
       return screen("Напоминания о курсе включены.", [settings, menu]);
     }

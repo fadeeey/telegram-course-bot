@@ -1,3 +1,4 @@
+import { purchaseReminderSeries } from "./purchase-reminders.mjs";
 import { blockAnnouncement } from "./notice-copy.mjs";
 import { learningLessons } from "./config.mjs";
 const courseTitle = "Психология в горных лыжах";
@@ -108,7 +109,7 @@ export function createLearningDialog(store, {
     return screen((simulatedPayment ? "Тестовая оплата: деньги не списываются.\n\n" : chargeWarning) + "«" + courseTitle + "»\n\nСтоимость курса — " + money(offer.amount) + "\nС промокодом AMD Sports — " + money(store.config.amdPrice) +
       "\n\n" + inclusions + "\n\nКурс можно купить себе или ребёнку." + paymentHelp,
       [button(simulatedPayment ? "Тестовая оплата" : "Оплатить", "payment-options", "primary")], [button("Пока не покупаю", "decline"), program],
-      marketingEnabled && account.audience !== "athlete" && [button("Напомнить о курсе", "marketing:ask")], [button("Назад", "start")], [help]);
+      marketingEnabled && purchaseReminderSeries && account.audience !== "athlete" && [button("Напомнить о курсе", "marketing:ask")], [button("Назад", "start")], [help]);
   }
 
   function base({ id, action, input, form, begin, clear, account }) {

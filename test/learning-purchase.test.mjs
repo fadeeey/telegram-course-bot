@@ -215,15 +215,27 @@ test("решивший отложить покупку может вернуть
   assert.equal(app.store.pendingOrder(person.id), undefined);
 });
 
-test("включённая рассылка требует явного согласия взрослого", (t) => {
+test("пауза скрывает подписку и отклоняет старые кнопки, отписка остаётся", t => {
   const { app, visitor } = setup(t, { enabled: true });
   const person = visitor(17);
+  const hidden = page => assert.ok(!page.reply_markup.inline_keyboard.flat().some(b => b.callback_data?.startsWith("marketing:")));
   person.press("buy");
-  person.press("marketing:ask");
-  assert.ok(person.buttons().some((button) => button.text === "🔘 Я взрослый · включить"));
-  assert.equal(app.store.account(person.id).marketing, 0);
-  person.press("marketing:on");
-  app.reminders.plan();
-  assert.equal(app.store.account(person.id).audience, "adult");
-  assert.equal(app.store.one("SELECT count(*) n FROM outbox WHERE kind='marketing'").n, 2);
+  hidden(person.page);
+  person.press("decline");
+  person.press("decline:later");
+  hidden(person.page);
+  app.store.run("UPDATE accounts SET audience='adult' WHERE id=?", person.id);
+  hidden(app.handle(person.id,"settings"));
+  for (const action of ["marketing:ask","marketing:on","marketing:on:null"]) {
+    const view = app.handle(person.id,action);
+    assert.equal(view.text,"Напоминания о покупке сейчас недоступны.");
+    hidden(view);
+    assert.equal(app.store.account(person.id).marketing,0);
+  }
+  app.store.run("UPDATE accounts SET marketing=1 WHERE id=?",person.id);
+  const settings = app.handle(person.id,"settings");
+  assert.ok(settings.reply_markup.inline_keyboard.flat().some(b=>b.callback_data==="marketing:off"));
+  assert.equal(app.handle(person.id,"marketing:off").text,"Напоминания о покупке отключены.");
+  assert.equal(app.store.account(person.id).marketing,0);
+  hidden(app.handle(person.id,"settings"));
 });

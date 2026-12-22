@@ -7,7 +7,7 @@ const buttons=p=>p.reply_markup.inline_keyboard.flat();
 const cb=(p,prefix)=>buttons(p).find(x=>x.callback_data?.startsWith(prefix))?.callback_data;
 function setup(t){const app=createLearningApplication(':memory:',{secret:'owner-test',ownerIds:new Set([99]),adminIds:new Set([98])});t.after(()=>app.close());return app;}
 test('owner allowlist fails closed and owner actions require private context on every step',t=>{
-  assert.deepEqual(learningNotificationSettings(undefined),{remindersEnabled:true,marketingEnabled:false});assert.deepEqual(learningNotificationSettings('0'),{remindersEnabled:false,marketingEnabled:false});assert.deepEqual(learningNotificationSettings('false'),{remindersEnabled:false,marketingEnabled:false});assert.deepEqual(learningNotificationSettings('1'),{remindersEnabled:true,marketingEnabled:true});
+  assert.deepEqual(learningNotificationSettings(undefined),{remindersEnabled:true,marketingEnabled:false});assert.deepEqual(learningNotificationSettings('0'),{remindersEnabled:false,marketingEnabled:false});assert.deepEqual(learningNotificationSettings('false'),{remindersEnabled:false,marketingEnabled:false});assert.deepEqual(learningNotificationSettings('1'),{remindersEnabled:true,marketingEnabled:false});
   assert.deepEqual([...learningOwnerIds('99, 123')],[99,123]);assert.equal(learningOwnerIds('99,invalid').size,0);assert.equal(learningOwnerIds('').size,0);
   const a=setup(t);assert.match(a.handle(98,'admin',undefined,ctx(98)).text,/только владельцу/);
   assert.match(a.handle(99,'admin',undefined,{chatType:'group'}).text,/личном чате/);

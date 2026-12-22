@@ -1,3 +1,4 @@
+import { purchaseReminderSeries, currentPurchaseReminder } from "./purchase-reminders.mjs";
 import { blockNotice, scheduleNotice, marketingNotice, practiceNotice } from "./notification-content.mjs";
 import { randomUUID } from "node:crypto";
 import { createParentNotifications } from "./parent-notifications.mjs";
@@ -175,13 +176,16 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       const access = family.access(id);
       if (["athlete", "shared"].includes(access?.role) && !outbox.blocked(id) && !outbox.suppressed(id)) plansFor(id, access);
     }
-    if (!marketingEnabled) return;
-    for (const { id, first_seen: first } of store.all("SELECT id,first_seen FROM accounts WHERE audience='adult' AND marketing=1")) {
+    if (!marketingEnabled || !purchaseReminderSeries) return;
+    for (const { id, first_seen: first } of store.all(`SELECT id,first_seen FROM accounts
+      WHERE audience='adult' AND marketing=1 AND id IN (
+        SELECT account_id FROM events WHERE type='marketing_optin' AND json_extract(data,'$.series')=?
+      )`, purchaseReminderSeries)) {
       if (family.access(id) || outbox.blocked(id) || outbox.suppressed(id)) continue;
       const start = marketingAnchor(id) ?? first;
       config.marketingDays.forEach((offset, index) => {
-        outbox.enqueue({ key: "marketing:" + id + ":" + index, recipient: id, kind: "marketing",
-          dueAt: start + offset * day, expiresAt: start + (offset + 2) * day, data: { dayOffset: offset, index } });
+        outbox.enqueue({ key: "marketing:" + purchaseReminderSeries + ":" + id + ":" + index, recipient: id, kind: "marketing",
+          dueAt: start + offset * day, expiresAt: start + (offset + 2) * day, data: { dayOffset: offset, index, series: purchaseReminderSeries } });
       });
     }
   }
@@ -211,7 +215,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
     if (kind === "checkin" || !enabled || outbox.suppressed(recipient)) return;
     const access = family.access(recipient);
     if (kind === "marketing") {
-      if (!marketingEnabled) return;
+      if (!marketingEnabled || !currentPurchaseReminder(data)) return;
       const user = store.account(recipient);
       if (!user?.marketing || user.audience !== "adult" || access) return;
       const dueAt = Math.max((marketingAnchor(recipient) ?? user.first_seen) + data.dayOffset * day,
@@ -283,7 +287,7 @@ export function createReminders(store, { family, profiles, blocks, outbox, usern
       ["athlete", "shared"].includes(access?.role) && [prefsButton, habitButton],
       access?.role === "parent" && [button("🔔 Уведомления родителю", "parent-notifications")],
       !access && user?.audience === "athlete" && store.purchaseEligibility(id) === "available" && [buy],
-      !access && user?.audience === "adult" && (marketingEnabled || user.marketing) && [button(user.marketing ? "Отключить напоминания о курсе" : "Напомнить о курсе", user.marketing ? "marketing:off" : "marketing:ask")],
+      !access && user?.audience === "adult" && ((marketingEnabled && purchaseReminderSeries) || user.marketing) && [button(user.marketing ? "Отключить напоминания о курсе" : "Напомнить о курсе", user.marketing ? "marketing:off" : "marketing:ask")],
       ownsParentOrder && [button("Мой заказ", "my-order")],
       access && (access.role === "parent" || access.buyer_id === id) && access.role !== "locked" && [button("👨‍👩‍👧 Семейный доступ", "family")],
       [button("📚 О курсе и документы", "settings-course")], [menu]);

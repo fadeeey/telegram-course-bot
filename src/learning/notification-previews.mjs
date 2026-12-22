@@ -1,3 +1,4 @@
+import { purchaseReminderSeries } from "./purchase-reminders.mjs";
 import { blockNotice, grantNotice, invoiceNotice, marketingNotice, parentNotice, paymentNotice,
   practiceNotice, receiptNotice, scheduleNotice } from './notification-content.mjs';
 import { button, requireThat, screen } from './ui.mjs';
@@ -30,7 +31,7 @@ export function notificationPreview(action, config, { remindersEnabled, marketin
       ['open', 'открылся блок'], ['complete', 'блок завершён'], ['inactive', 'неделя без занятий'],
       ['weekly', 'отчёт за неделю'], ['course', 'курс завершён'],
     ]) examples.push(['parent-' + event, '👪 Родителю · ' + title, () => parentNotice(bot, [event], Math.min(2, config.lessons.length), config.lessons.length)]);
-    if (marketingEnabled) {
+    if (marketingEnabled && purchaseReminderSeries) {
       if (config.marketingDays.length) examples.push(['marketing', '🔔 Приглашение вернуться к курсу', () => marketingNotice(bot, 0)]);
       if (config.marketingDays.length > 1) examples.push(['marketing-next', '🔔 Повторное напоминание о курсе', () => marketingNotice(bot, 1)]);
     }

@@ -1,3 +1,4 @@
+import { purchaseReminderSeries, currentPurchaseReminder } from "./purchase-reminders.mjs";
 import { machines } from "../architecture/contracts.mjs";
 import { day, minute } from "./time.mjs";
 import { migrate } from "./ui.mjs";
@@ -32,7 +33,13 @@ export function createOutbox(store, { authorizeReconciliation = () => false, exc
     }
   }
 
+  // Keep ambiguous deliveries for manual review. A retired campaign is never retried.
+  store.run(`UPDATE outbox SET status=CASE WHEN status='leased' THEN 'uncertain' ELSE 'cancelled' END,
+    leased_until=NULL WHERE kind='marketing' AND status IN ('pending','leased')
+    AND (? IS NULL OR json_extract(data,'$.series') IS NOT ?)`, purchaseReminderSeries, purchaseReminderSeries);
+
   function enqueue({ key, recipient, kind, dueAt = store.now(), expiresAt = null, data = {} }) {
+    if (kind === "marketing" && !currentPurchaseReminder(data)) return {changes:0};
     if (!Object.hasOwn(priorities, kind)) throw new Error("Неизвестный тип уведомления");
     return store.run("INSERT OR IGNORE INTO outbox (key,recipient,kind,priority,due_at,expires_at,data) VALUES (?,?,?,?,?,?,?)",
       key, recipient, kind, priorities[kind], dueAt, expiresAt, JSON.stringify(data));
@@ -75,6 +82,7 @@ export function createOutbox(store, { authorizeReconciliation = () => false, exc
       for (let index = 0; index < 8; index++) {
         const job = claim(onlyKey);
         if (!job) return;
+        if (job.kind === "marketing" && !currentPurchaseReminder(job.data)) { finish(job, "cancelled"); continue; }
         let notice;
         try {
           notice = prepare(job);
@@ -133,8 +141,10 @@ export function createOutbox(store, { authorizeReconciliation = () => false, exc
     return store.tx(() => {
       if (!authorizeReconciliation(actorId)) throw new Error("Недостаточно прав для сверки доставки.");
       if (!["sent", "retry", "cancelled"].includes(decision)) throw new Error("Неизвестное решение сверки.");
-      const job = store.one("SELECT status,key,recipient FROM outbox WHERE key=?", key);
+      const job = store.one("SELECT status,key,recipient,kind,data FROM outbox WHERE key=?", key);
       if (job?.status !== "uncertain") throw new Error("Отправка не ожидает сверки.");
+      if (decision === "retry" && job.kind === "marketing" && !currentPurchaseReminder(JSON.parse(job.data)))
+        throw new Error("Напоминания о покупке сейчас недоступны.");
       const target=decision === "retry" ? "pending" : decision;
       const t=transition("uncertain",target);
       store.run("UPDATE outbox SET status=?,leased_until=NULL WHERE key=?", target, key);
