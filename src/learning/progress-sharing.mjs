@@ -53,7 +53,7 @@ export function createProgressSharing(store, access, legalDocuments) {
     const canGrant = Boolean(documentHash && !under14);
     const granted = last?.decision === 'allow14plus';
     const revision = createHmac('sha256',store.secret)
-      .update(JSON.stringify([linkId,athleteId,parentId,last?.id,documentHash,age])).digest('hex').slice(0,24);
+      .update(JSON.stringify(['progress-ui-v2',linkId,athleteId,parentId,last?.id,documentHash,age])).digest('hex').slice(0,24);
     return { enrollmentId:member.id,linkId,athleteId,parentId,age,canGrant,granted,revision,documentHash,
       allowed:granted && canGrant && last.document_hash === documentHash,
       decisionId:last?.id, decidedAt:last?.decided_at };

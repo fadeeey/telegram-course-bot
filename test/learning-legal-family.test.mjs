@@ -306,9 +306,16 @@ for (const role of ['parent','athlete']) test('Telegram: voluntary summary after
   assert.match(recipient.text,/библиотека всех шести блоков/);
   assert.equal(target(recipient,'progress:'),undefined);
   const choice=await open();
-  assert.ok(choice.text.includes('Telegram ID: '+parent));
-  for (const phrase of ['прошлых и будущих','статусы заданий','оставшееся время','историю привычек','переписку с поддержкой','платёжные контакты','14 лет']) assert.ok(choice.text.includes(phrase));
-  const allow=target(choice,'progress:allow14plus:');
+  assert.equal(choice.text,[
+    'Сводка и уведомления о прогрессе',
+    'Родитель · Telegram ID '+parent,
+    'Родитель сможет видеть ваш прогресс, пройденные блоки, статусы заданий, дату открытия следующего блока и получать уведомления.',
+    'Нажимая «Разрешить», вы подтверждаете, что вам исполнилось 14 лет и вы добровольно разрешаете передачу этих сведений.',
+    'Разрешение можно отозвать в любой момент. Отказ не влияет на доступ к курсу.'
+  ].join('\n\n'));
+  assert.deepEqual(choice.reply_markup.inline_keyboard.map(row=>row.map(b=>b.text)),
+    [['✅ Разрешить'],['🔒 Отказаться'],['📄 Прочитать согласие'],['🔙 Назад']]);
+  const allow=target(choice,'progress:allow:');
   assert.ok(allow);
   assert.equal(app.family.sharing.canView(parent),false);
   assert.equal((await tap(parent,allow)).text.includes('разрешены'),false);
@@ -330,19 +337,25 @@ for (const role of ['parent','athlete']) test('Telegram: voluntary summary after
   assert.equal(store.one('SELECT count(*) n FROM progress_decisions').n,2);
 });
 
-test('declining and reporting under 14 keep the summary closed without changing family access',async t=>{
+test('decline, retired buttons and an existing under-14 flag keep the summary closed without changing family access',async t=>{
   const {app,athlete,parent,open,settings,tap}=await linkedPair(t);
   const choice=await open();
   await tap(athlete,target(choice,'progress:decline:'));
   assert.equal(app.family.sharing.canView(parent),false);
   const next=await open();
-  await tap(athlete,target(next,'progress:under14:'));
+  const current=app.family.sharing.state(athlete);
+  for(const previous of ['allow14plus','under14']) {
+    await tap(athlete,'progress:'+previous+':'+current.revision);
+    assert.deepEqual(app.family.sharing.state(athlete),current);
+  }
+  app.family.sharing.decide(athlete,current.revision,'under14');
+  await tap(athlete,target(next,'progress:allow:'));
   const state=app.family.sharing.state(athlete);
   assert.equal(state.age,'under14');
   assert.equal(state.allowed,false);
   const blocked=await settings(athlete);
   assert.equal(target(blocked,'progress:open'),undefined);
-  await tap(athlete,'progress:allow14plus:'+state.revision);
+  await tap(athlete,'progress:allow:'+state.revision);
   assert.equal(app.family.sharing.canView(parent),false);
   assert.ok(app.family.access(parent));
 });
@@ -351,10 +364,10 @@ test('changed consent never opens the summary through an obsolete button and sti
   const {app,athlete,parent,open,docs,settings,tap}=await linkedPair(t);
   const prompt=await open();
   docs.consent=docs.consent.replace('Прогресс','Другой объём');
-  await tap(athlete,target(prompt,'progress:allow14plus:'));
+  await tap(athlete,target(prompt,'progress:allow:'));
   assert.equal(app.family.sharing.canView(parent),false);
   const refreshed=await open();
-  await tap(athlete,target(refreshed,'progress:allow14plus:'));
+  await tap(athlete,target(refreshed,'progress:allow:'));
   assert.equal(app.family.sharing.canView(parent),true);
   docs.consent='Нет действующего раздела 2';
   assert.equal(app.family.sharing.canView(parent),false);

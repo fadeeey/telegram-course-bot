@@ -35,14 +35,12 @@ export function familyProgressUI({id,action,context,sharing,legalDocuments,teste
   }
   if (!athlete) return expired();
   if (action==='progress:open' && state.canGrant && !state.allowed && allowUI) {
-    return screen('Сводка и уведомления о прогрессе\n'+parent+
-      '\n\nТолько этот аккаунт сможет видеть сводку ваших прошлых и будущих занятий и получать уведомления о прогрессе. В сводке — пройденные и текущий блоки, статусы заданий, дата открытия следующего блока или оставшееся время.'+
-      '\n\nРодитель не сможет менять прогресс и не увидит историю привычек, время каждого действия, переписку с поддержкой и платёжные контакты.'+
-      '\n\nНажимая «Мне есть 14 лет, разрешаю», вы подтверждаете, что вам исполнилось 14 лет, вы понимаете, что станет доступно родителю, и добровольно разрешаете показ сводки и отправку уведомлений.'+
-      '\n\nМожно отказаться или отозвать разрешение здесь в любое время. Связь и материалы сохранятся.',
-      choice('✅ Мне есть 14 лет, разрешаю','progress:allow14plus:'+state.revision),
-      state.age==='unknown' && choice('🔒 Мне ещё нет 14 лет','progress:under14:'+state.revision),
-      choice('🔒 Не разрешать','progress:decline:'+state.revision),
+    return screen('Сводка и уведомления о прогрессе\n\nРодитель · Telegram ID '+state.parentId+
+      '\n\nРодитель сможет видеть ваш прогресс, пройденные блоки, статусы заданий, дату открытия следующего блока и получать уведомления.'+
+      '\n\nНажимая «Разрешить», вы подтверждаете, что вам исполнилось 14 лет и вы добровольно разрешаете передачу этих сведений.'+
+      '\n\nРазрешение можно отозвать в любой момент. Отказ не влияет на доступ к курсу.',
+      choice('✅ Разрешить','progress:allow:'+state.revision),
+      choice('🔒 Отказаться','progress:decline:'+state.revision),
       choice('📄 Прочитать согласие','progress:document'),[back]);
   }
   if (action==='progress:document' && state.canGrant && allowUI) {
@@ -50,12 +48,12 @@ export function familyProgressUI({id,action,context,sharing,legalDocuments,teste
     if (!bundle || (bundle.status!=='approved' && !(tested && bundle.status==='draft'))) return expired();
     return {legalFiles:[{title:'Согласие на обработку персональных данных',text:bundle.documents.consent}]};
   }
-  const match=/^progress:(allow14plus|under14|decline|revoke):([a-f0-9]{24})$/.exec(action);
+  const match=/^progress:(allow|decline|revoke):([a-f0-9]{24})$/.exec(action);
   if (!match || match[2]!==state.revision || (match[1]==='revoke' ? !state.granted :
-      !allowUI || !state.canGrant || state.allowed || (match[1]==='under14' && state.age!=='unknown'))) return expired();
-  const result=sharing.decide(id,match[2],match[1]);
+      !allowUI || !state.canGrant || state.allowed)) return expired();
+  const result=sharing.decide(id,match[2],match[1]==='allow'?'allow14plus':match[1]);
   if (result.allowed) return screen(parent+'\n\nСводка и уведомления о прогрессе разрешены. Отозвать разрешение можно в настройках семейного доступа.',
     choice('Отозвать разрешение','progress:revoke:'+result.revision),[back]);
-  const outcome = match[1]==='revoke'?'Разрешение отозвано. ':match[1]==='under14'?'До 14 лет поделиться сводкой нельзя. ':'';
+  const outcome = match[1]==='revoke'?'Разрешение отозвано. ':'';
   return screen(outcome+closed+' Семейная связь и доступ к материалам сохранены.',[back],[menu]);
 }
