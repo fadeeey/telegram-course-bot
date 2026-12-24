@@ -123,7 +123,7 @@ for (const role of ['parent','athlete']) test('Telegram: one private buyer decis
   assert.equal(store.one("SELECT count(*) n FROM beta_choices WHERE account_id=20 AND purpose='profile'").n,0);
   assert.ok(consent.text.includes('Покупатель — '+(role==='parent'?'родитель':'спортсмен')));
   assert.equal(consent.text.slice(consent.entities[0].offset,consent.entities[0].offset+consent.entities[0].length),'Подробнее');
-  assert.match(consent.entities[0].url,/_privacy$/);
+  assert.equal(consent.entities[0].url,'https://www.sosnina27.ru/privacy/');
   assert.deepEqual(keyboard(consent).map(b=>b.text),['Принять приглашение','Отклонить']);
   assert.doesNotMatch(consent.text,/Тестер 10|Telegram ID: 10|оферт|код/i);
   assert.equal(store.one('SELECT count(*) n FROM family_requests').n,0);
@@ -315,6 +315,7 @@ for (const role of ['parent','athlete']) test('Telegram: voluntary summary after
   ].join('\n\n'));
   assert.deepEqual(choice.reply_markup.inline_keyboard.map(row=>row.map(b=>b.text)),
     [['✅ Разрешить'],['🔒 Отказаться'],['📄 Прочитать согласие'],['🔙 Назад']]);
+  assert.equal(choice.reply_markup.inline_keyboard[2][0].url,'https://www.sosnina27.ru/consent/');
   const allow=target(choice,'progress:allow:');
   assert.ok(allow);
   assert.equal(app.family.sharing.canView(parent),false);

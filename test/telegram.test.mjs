@@ -286,7 +286,7 @@ test("learning notes come as a separate downloadable PDF after accepting rules",
   assert.equal(navigation.get(42), 11);
 });
 
-test("documents are registered only in the staging owner's private Telegram menu", async () => {
+test("documents are registered for production private chats and the staging owner", async () => {
   const run = async options => {
     const calls = [];
     await syncTelegramCommands(async (method, body) => calls.push({ method, ...body }), options);
@@ -303,6 +303,9 @@ test("documents are registered only in the staging owner's private Telegram menu
     commands: [...common.commands, { command: "documents", description: "Документы курса" }],
   });
   assert.deepEqual(await run({ ...staging, contract: { ...contract, environment: "production" } }), [common]);
+  const [prod] = await run({ ...staging, username: "MyCourseRoomBot", contract: { environment: "production", courseMode: "learning" } });
+  assert.deepEqual(prod.commands, owner.commands);
+  assert.deepEqual(prod.scope, common.scope);
   assert.deepEqual(await run({ ...staging, ownerIds: new Set([43]) }), [common]);
   assert.deepEqual(await run({ ...staging, username: "AnotherTestBot" }), [common]);
 });
