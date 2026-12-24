@@ -41,7 +41,7 @@ export function familyProgressUI({id,action,context,sharing,legalDocuments,teste
       '\n\nРазрешение можно отозвать в любой момент. Отказ не влияет на доступ к курсу.',
       choice('✅ Разрешить','progress:allow:'+state.revision),
       choice('🔒 Отказаться','progress:decline:'+state.revision),
-      choice('📄 Прочитать согласие','progress:document'),[back]);
+      [{text:'📄 Прочитать согласие',url:'https://www.sosnina27.ru/consent/'}],[back]);
   }
   if (action==='progress:document' && state.canGrant && allowUI) {
     const bundle=legalDocuments?.();

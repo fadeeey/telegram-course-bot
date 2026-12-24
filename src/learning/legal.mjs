@@ -9,6 +9,13 @@ const titles = {
   privacy: 'Политика обработки персональных данных',
   consent: 'Согласие на обработку персональных данных',
 };
+function linksFor(text, links) {
+  return Object.entries(links).map(([key,title]) => ({
+    type: 'text_link', offset: text.lastIndexOf(title), length: title.length,
+    url: 'https://www.sosnina27.ru/' + key + '/',
+  }));
+}
+
 const betaBot = 'MyCourseTestRoomBot';
 const betaDocumentOrder = ['privacy', 'consent', 'offer'];
 const orderAction = /^(?:provider|pay|activate)-(parent|athlete):([a-f0-9-]{36})(?::|$)/;
@@ -118,7 +125,9 @@ export function legalScreen(bundle, action) {
 }
 
 export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username, additionalTester, family, rulesText, outbox, wake }) {
-  if (legalDocuments?.draft !== true || username?.toLowerCase() !== betaBot.toLowerCase()) return;
+  const production = legalDocuments?.draft === false && username?.toLowerCase() === 'mycourseroombot';
+  if (!production && !(legalDocuments?.draft === true && username?.toLowerCase() === betaBot.toLowerCase())) return;
+  const expectedStatus = production ? 'approved' : 'draft';
   migrate(store, 'legal-beta-2', `
     CREATE TABLE learning_beta_assent (
       account_id INTEGER NOT NULL,
@@ -146,7 +155,7 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
       BEGIN DELETE FROM beta_guest_names WHERE request_id IN (SELECT id FROM family_requests WHERE invite_id=NEW.id); END;
     CREATE TABLE beta_steps(account_id INTEGER PRIMARY KEY, nonce TEXT NOT NULL, purpose TEXT NOT NULL,
       revision TEXT NOT NULL, action TEXT NOT NULL, input TEXT, expires_at INTEGER NOT NULL) STRICT;`);
-  const eligible = id => ownerIds.has(id) || (additionalTester !== undefined && id === additionalTester);
+  const eligible = id => production || ownerIds.has(id) || (additionalTester !== undefined && id === additionalTester);
   const section = (bundle, index) => {
     const body = bundle.documents.consent;
     const sections = body.split(/^## (?=\d+\. )/m);
@@ -169,7 +178,7 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
   const reviews=createBetaFamily(store,{family,outbox,wake,label:invitationLabel,
     check(invite,guest,revision) {
       const bundle=legalDocuments();
-      if (!eligible(guest) || !eligible(invite.buyer_id) || bundle?.status !== 'draft') return;
+      if (!eligible(guest) || !eligible(invite.buyer_id) || bundle?.status !== expectedStatus) return;
       const rev=revisions(bundle);
       if ((revision && revision !== rev['family-seat']) || !ready(guest,rev) || choice(invite.buyer_id,'privacy',rev)!==1 ||
           choice(guest,'family-seat',rev,familyScope(invite,guest)) !== 1) return;
@@ -181,14 +190,14 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
   });
   function canIssue(id) {
     const bundle = legalDocuments(), order = store.pendingOrder(id);
-    if (!eligible(id) || bundle?.status !== 'draft' || !order) return false;
+    if (!eligible(id) || bundle?.status !== expectedStatus || !order) return false;
     const rev = revisions(bundle);
     return Boolean(choice(id,'privacy',rev) && choice(id,'offer',rev,scopeOf(order)));
   }
   function personal(id) {
     if (!eligible(id)) return true;
     const bundle = legalDocuments();
-    return bundle?.status === 'draft' && choice(id,'profile',revisions(bundle)) === 1;
+    return bundle?.status === expectedStatus && choice(id,'profile',revisions(bundle)) === 1;
   }
   function route(id, action, input, context) {
     if (action.startsWith('telegram:')) return;
@@ -199,7 +208,8 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
     const unavailable = () => screen('Документы сейчас недоступны.', [button('На главную', 'start')]);
     if (context.chatType !== 'private' || context.chat?.type !== 'private' || context.chat.id !== id ||
         (context.user && (context.user.id !== id || context.user.is_bot))) return unavailable();
-    const material = action === 'documents' || action.startsWith('legal-beta:');
+    const directory = ['documents','legal','legal-settings'].includes(action);
+    const material = directory || action.startsWith('legal-beta:');
     const form = action === 'input' && store.one('SELECT kind,data FROM learning_forms WHERE account_id=? AND expires_at>?', id,store.now());
     // Free text (even a plausible name) cannot stand in for the explicit profile decision.
     if (action === 'input' && !form) {
@@ -218,23 +228,20 @@ export function createBetaLegalFlow(store, { legalDocuments, ownerIds, username,
     if (joining && context.user?.id !== id) return unavailable();
     if (!material && !entering && !joining && !profile && !orderAction.test(action) && form?.kind !== 'payment-contact') return;
     const bundle = legalDocuments();
-    if (bundle?.status !== 'draft') return unavailable();
+    if (bundle?.status !== expectedStatus) return unavailable();
     const bodies = Object.keys(titles).map(key => bundle.documents[key]);
     const tag = digest([bundle.version, ...bodies]).slice(0, 20);
     const previousTag = digest([2, bundle.version, ...bodies]).slice(0, 20);
-    const linksFor = (text, links) => Object.entries(links).map(([key, title]) => ({
-      type: 'text_link', offset: text.lastIndexOf(title), length: title.length,
-      url: `https://t.me/${betaBot}?start=legal_beta_${tag}_${key}`,
-    }));
     const doc = /^legal-beta:([a-f0-9]{20}):document:(privacy|consent|offer)$/.exec(action);
     if (doc || action === 'legal-beta:files') {
       if (doc && ![tag, previousTag].includes(doc[1])) return unavailable();
       return { legalFiles: (doc ? [doc[2]] : betaDocumentOrder).map(key => ({ title: titles[key], text: bundle.documents[key] })) };
     }
-    if (action === 'documents') {
+    if (directory) {
       const links = Object.fromEntries(betaDocumentOrder.map(key => [key, titles[key]]));
       const text = 'Документы курса\n\n' + Object.values(links).join('\n');
-      return { ...screen(text, [button('📎 Открыть документы', 'legal-beta:files')]),
+      return { ...screen(text, [button('📎 Открыть документы', 'legal-beta:files')],
+          action !== 'documents' && [button('Назад',action === 'legal-settings' ? 'settings-course' : 'help')]),
         entities: linksFor(text, links), link_preview_options: { is_disabled: true } };
     }
 

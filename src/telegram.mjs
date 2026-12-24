@@ -33,6 +33,10 @@ const commands = [
 export async function syncTelegramCommands(call, { release, contract, username, liveTest, ownerIds }) {
   const available = release ? commands.filter(({ command }) => command !== "richdemo")
     .map(command => command.command === "course" ? { ...command, description: "Программа и мои уроки" } : command) : commands;
+  if (release && contract?.environment === "production" && contract.courseMode === "learning" &&
+      username?.toLowerCase() === "mycourseroombot") {
+    available.push({ command: "documents", description: "Документы курса" });
+  }
   await call("setMyCommands", { commands: available, scope: { type: "all_private_chats" } });
   if (contract?.environment === "staging" && contract.courseMode === "learning" &&
       contract.paymentMode === "paykeeper-live-test" && username?.toLowerCase() === "mycoursetestroombot" &&

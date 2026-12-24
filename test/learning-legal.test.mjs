@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -66,10 +67,7 @@ test('links and typed messages never grant profile access, skip preserves the le
   put(draft);
   const input = text => app.handle(42,'input',text,{...privateChat(42),user:{id:42,first_name:'Тестер'}});
   const first=handle('start');
-  for (const {url} of first.entities) {
-    const [,tag,key]=/legal_beta_([a-f0-9]+)_(privacy|consent)$/.exec(url);
-    assert.equal(handle('legal-beta:'+tag+':document:'+key).legalFiles[0].text,docs[key]);
-  }
+  assert.deepEqual(first.entities.map(e=>e.url),['https://www.sosnina27.ru/privacy/','https://www.sosnina27.ru/consent/']);
   const retry=input('Помогите');
   assert.match(retry.text,/Как тебя зовут/);
   assert.deepEqual(history(app),[]);
@@ -129,11 +127,10 @@ test('the private documents command works before consent and links upload full p
   for (const [index, id] of ['privacy', 'consent', 'offer'].entries()) {
     const { type, url } = entry.entities[index];
     assert.equal(type, 'text_link');
-    const link = new URL(url);
-    assert.equal(link.origin, 'https://t.me');
-    assert.equal(link.pathname, '/MyCourseTestRoomBot');
-    const payload = link.searchParams.get('start');
-    assert.match(payload, new RegExp('^legal_beta_[a-f0-9]{20}_' + id + '$'));
+    assert.equal(url, 'https://www.sosnina27.ru/' + id + '/');
+    // Old messages still contain Telegram deep links.
+    const tag = createHash('sha256').update(JSON.stringify([draft.version,...Object.values(docs)])).digest('hex').slice(0,20);
+    const payload = 'legal_beta_' + tag + '_' + id;
     await command('/start ' + payload);
     const sent = calls.at(-1);
     assert.equal(sent.method, 'sendDocument');
@@ -142,7 +139,7 @@ test('the private documents command works before consent and links upload full p
     assert.equal(await sent.body.get('legal_0').text(), docs[id]);
     assert.equal(navigation.get(42), active);
   }
-  await command('/start ' + new URL(entry.entities[0].url).searchParams.get('start'), 7);
+  await command('/start legal_beta_00000000000000000000_privacy', 7);
   assert.equal(calls.filter(x => x.method === 'sendDocument').length, 3);
 
   await dialog({ callback_query: {
@@ -168,6 +165,7 @@ test('offer is confirmed for the selected order only and stale revisions cannot 
   handle('buy-role:' + order.id + ':athlete');
   const terms = handle('pay-athlete:' + order.id);
   assert.match(terms.text,offerText);
+  assert.equal(terms.entities[0].url,'https://www.sosnina27.ru/offer/');
   assert.deepEqual(buttons(terms).map(b=>b.text),['Принимаю условия']);
   assert.deepEqual(terms.entities.map(entity=>terms.text.slice(entity.offset,entity.offset+entity.length)),['договором-офертой']);
   assert.equal(terms.link_preview_options.is_disabled,true);
@@ -374,4 +372,32 @@ test('traffic attribution waits for registration and remains fixed after registr
   assert.equal(app.store.account(42).source, key);
   handle('start');
   assert.equal(app.store.account(42).source, key);
+});
+
+test('production uses approved website documents in private registration, menu and settings',t=>{
+  const {app,put,handle}=setup(t,'production','MyCourseRoomBot');
+  put(draft);
+  assert.match(handle('start',81).text,/недоступны/);
+  put({...draft,status:'approved',effectiveFrom:'2026-12-17',validUntil:'2026-12-18',
+    documents:{privacy:'Политика',consent:'Согласие',offer:'Оферта'}},'legal-approved.json');
+  const urls=['privacy','consent','offer'].map(id=>'https://www.sosnina27.ru/'+id+'/');
+  const first=handle('start',81);
+  assert.deepEqual(first.entities.map(e=>e.url),urls.slice(0,2));
+  for (const action of ['documents','legal','legal-settings']) {
+    const view=handle(action,81);
+    assert.deepEqual(view.entities.map(e=>e.url),urls);
+    assert.equal(view.link_preview_options.is_disabled,true);
+    assert.equal(handle(target(view,/:files$/),81).legalFiles.length,3);
+  }
+  assert.equal(app.store.account(81),undefined);
+  assert.equal(handle('documents',81,{chatType:'group'}).entities,undefined);
+  handle(confirm(first),81);
+  assert.ok(app.store.account(81));
+  handle('checkout',81);
+  const order=app.store.pendingOrder(81);
+  handle('buy-role:'+order.id+':parent',81);
+  const terms=handle('pay-parent:'+order.id,81);
+  assert.match(terms.text,offerText);
+  assert.equal(terms.entities[0].url,'https://www.sosnina27.ru/offer/');
+  assert.equal(app.store.one("SELECT count(*) n FROM beta_choices WHERE purpose='offer'").n,0);
 });
