@@ -157,3 +157,24 @@ test('PDF notes follow block access without requiring a watched mark', (t) => {
   assert.throws(() => b.handle({id: 2, action: 'notes:lesson-6'}));
   assert.deepEqual(s.all('SELECT * FROM block_progress'), before);
 });
+
+test('opening a video or saving its notes is not a watched mark', t => {
+  const {s,b,options}=setup();
+  t.after(()=>s.close());
+  const view=action=>buttons(b.handle({id:1,action:action+':lesson-1'}));
+  const label=()=>view('block').find(x=>x.callback_data==='video:lesson-1').text;
+  assert.equal(label(),'▶️ Смотреть видео');
+  assert.ok(!view('video').some(x=>x.callback_data==='notes:lesson-1'));
+  assert.equal(label(),'▶️ Смотреть видео');
+  options.media.set('notes-lesson-1',{type:'document'});
+  const video=view('video');
+  assert.equal(video[0].callback_data,'watch:lesson-1');
+  assert.equal(video[1].callback_data,'notes:lesson-1');
+  assert.equal(b.handle({id:1,action:video[1].callback_data}).documentClip,'notes-lesson-1');
+  assert.equal(label(),'▶️ Смотреть видео');
+  assert.throws(()=>view('homework'));
+  view('watch');
+  assert.equal(label(),'▶️ Пересмотреть видео');
+  assert.equal(view('video')[0].callback_data,'homework:lesson-1');
+  assert.equal(view('video')[1].callback_data,'notes:lesson-1');
+});

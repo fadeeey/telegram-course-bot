@@ -99,6 +99,9 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
         invoice = invoiceFor(orderId);
         if (contact) store.run('INSERT INTO learning_provider_contacts VALUES(?,?,?)', ref, contact.kind, contact.value);
       }
+      if (!invoice.invoice && !invoice.issue_attempted && invoice.issue_due_at > store.now()) {
+        store.run('UPDATE learning_provider_invoices SET issue_due_at=? WHERE ref=?', store.now(), invoice.ref);
+      }
       if (invoice.invoice && invoice.next_check_at <= store.now()) store.run('UPDATE learning_provider_invoices SET next_check_at=? WHERE ref=?', store.now(), invoice.ref);
       return invoice;
     });
@@ -115,7 +118,13 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
       const invoice = store.one(`SELECT i.* FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id
         WHERE i.ref=? AND i.invoice IS NULL AND i.issue_due_at<=? AND i.expires_at>? AND o.status='pending'
         AND o.expires_at>? AND o.buyer_id=i.owner_id AND o.amount=i.amount AND o.buyer_role=i.buyer_role`, ref, now, now, now);
-      if (!invoice || !eligible(invoice) || (!invoice.issue_attempted && canIssue && !canIssue(invoice.owner_id))) return;
+      if (!invoice || !eligible(invoice)) return;
+      // Only a queued invoice identifies its buyer in production. A stale offer
+      // must not prevent other buyers from being served in this batch.
+      if (!invoice.issue_attempted && canIssue && !canIssue(invoice.owner_id)) {
+        store.run('UPDATE learning_provider_invoices SET issue_due_at=? WHERE ref=?', now + 60_000, ref);
+        return;
+      }
       store.run('UPDATE learning_provider_invoices SET issue_attempted=1,issue_due_at=? WHERE ref=?', now + 60_000, ref);
       return invoice;
     });
@@ -239,15 +248,13 @@ export function learningPaykeeper(store, { mode, client, secret, terminal, metho
     issue, refresh, reserve, requestCheck,
     async reconcile() {
       store.run("DELETE FROM learning_provider_contacts WHERE ref IN (SELECT i.ref FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id WHERE i.expires_at<=? OR o.status<>'pending')", store.now());
-      const issueOwners = liveTest ? JSON.stringify(owners.filter(owner => !canIssue || canIssue(owner))) : null;
-      const issueFilter = liveTest ? 'i.owner_id IN (SELECT value FROM json_each(?))' : '?=1';
       for (let i = 0; i < 3; i++) {
         const item = store.one(`SELECT i.ref FROM learning_provider_invoices i JOIN orders o ON o.id=i.order_id
           WHERE i.invoice IS NULL AND i.issue_due_at<=? AND i.expires_at>? AND o.status='pending' AND o.expires_at>?
           AND o.buyer_id=i.owner_id AND o.amount=i.amount AND o.buyer_role=i.buyer_role
           ${ownerFilter}
-          AND (i.issue_attempted=1 OR ${issueFilter}) ORDER BY i.issue_due_at LIMIT 1`,
-          store.now(), store.now(), store.now(), ...ownerParams, issueOwners ?? (!canIssue || canIssue(allowedOwner) ? 1 : 0));
+          ORDER BY i.issue_due_at, i.created_at LIMIT 1`,
+          store.now(), store.now(), store.now(), ...ownerParams);
         if (!item) break;
         await processIssue(item.ref);
       }
