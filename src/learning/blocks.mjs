@@ -102,6 +102,8 @@ export function createBlocks(store, { remindersEnabled = false, access, sharing,
     index>0 && (a.role==='parent'||steps[index-1].state!=='locked') && button('← Предыдущий блок',`${target}:${steps[index-1].id}`),
     index+1<steps.length && (a.role==='parent'||steps[index+1].state!=='locked') && button('Следующий блок →',`${target}:${steps[index+1].id}`)
   ].filter(Boolean);}
+  const notesRow = bid => media.get('notes-' + bid)?.type === 'document'
+    ? [button('📄 Скачать конспект', `notes:${bid}`)] : [];
   function card(id,bid){const a=member(id),lessons=catalogFor(a),l=lessonFor(a,bid),p=progress(id,bid);if(p.state==='locked'&&a.role!=='parent'){
     const state=overview(id),nearest=state.steps.find(s=>s.state!=='completed'),availableStep=state.steps.find(s=>s.state!=='locked'&&s.id!==bid);
     return screen(`🔒 ${l.title} · закрыт\n\n`+(nearest?.id===bid && p.opens_at!=null?`Откроется ${showDate(p.opens_at,profile(a.id)?.zone??store.config.zone)}. Осталось ${showRemaining(p.opens_at-now())}.`:`Сначала завершите ${nearest?.title??'предыдущий блок'}.`),...(availableStep?[[button('Перейти к доступному блоку',`block:${availableStep.id}`)]]:[]),[button('← Назад','blocks')]);
@@ -109,8 +111,8 @@ export function createBlocks(store, { remindersEnabled = false, access, sharing,
     const assignmentOpen=a.role!=='parent'&&p.watched_at!=null&&p.completed_at==null&&p.homework_status!=='done';
     const rows=[];
     if(assignmentOpen)rows.push([button('Продолжить задание',`homework:${bid}`,'primary')]);
-    rows.push([button(p.started_at!=null?'▶️ Пересмотреть видео':'▶️ Смотреть видео',`video:${bid}`,assignmentOpen?undefined:'primary')]);
-    if (media.get('notes-' + bid)?.type === 'document') rows.push([button('📄 Скачать конспект', `notes:${bid}`)]);
+    rows.push([button(p.watched_at!=null?'▶️ Пересмотреть видео':'▶️ Смотреть видео',`video:${bid}`,assignmentOpen?undefined:'primary')]);
+    rows.push(notesRow(bid));
     if(!assignmentOpen&&(a.role==='parent'||p.watched_at!=null))rows.push([button('📝 Открыть задание',`homework:${bid}`)]);
     const statusText={done:'Выполнил',later:'Позже',partial:'Частично',difficulty:'Возникла сложность'};
     const stage=a.role==='parent'?'':p.completed_at!=null?'\n\nБлок завершён.':p.watched_at!=null?`\n\nВидео просмотрено. Задание: ${statusText[p.homework_status]??'ещё не отмечено'}.`:p.started_at!=null?'\n\nВидео открыто. Подтвердите просмотр, чтобы перейти к заданию.':'';
@@ -136,7 +138,7 @@ export function createBlocks(store, { remindersEnabled = false, access, sharing,
     if(action==='blocks'){const memberView=member(id);return screen('Блоки курса',...overview(id).steps.map(s=>[button(`${s.state==='locked'&&memberView.role!=='parent'?'🔒 ':s.state==='completed'?'✓ ':''}${s.title}`,`block:${s.id}`)]),[button('← Назад','course')],[help]);}
     const [op,bid,status]=action.split(':');if(!['block','video','watch','homework','hw','finish','notes'].includes(op))return;
     if(op==='block')return card(id,bid);
-    if(op==='video'){const memberView=member(id),opened=open(id,bid);return {...screen(`🎬 ${opened.lesson.title} · ${opened.lesson.topic}`,...(memberView.role==='parent'?[]:[[opened.progress.watched_at!=null?button('К заданию',`homework:${bid}`,'primary'):button('Я посмотрел',`watch:${bid}`,'success')]]),...navigation(id,bid),[button('← Назад',`block:${bid}`)],[menu],[help]),clip:opened.clip,restricted:true};}
+    if(op==='video'){const memberView=member(id),opened=open(id,bid);return {...screen(`🎬 ${opened.lesson.title} · ${opened.lesson.topic}`,...(memberView.role==='parent'?[]:[[opened.progress.watched_at!=null?button('К заданию',`homework:${bid}`,'primary'):button('Я посмотрел',`watch:${bid}`,'success')]]),notesRow(bid),...navigation(id,bid),[button('← Назад',`block:${bid}`)],[menu],[help]),clip:opened.clip,restricted:true};}
     if (op === 'notes') {
       const { l } = available(id, bid);
       const documentClip = 'notes-' + bid;

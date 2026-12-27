@@ -401,3 +401,60 @@ test('production uses approved website documents in private registration, menu a
   assert.equal(terms.entities[0].url,'https://www.sosnina27.ru/offer/');
   assert.equal(app.store.one("SELECT count(*) n FROM beta_choices WHERE purpose='offer'").n,0);
 });
+
+test('production queue checks the actual buyer with approved terms, continues past stale orders and delivers once', async t => {
+  let now = day, paid = false;
+  const sent = [];
+  const terminal = 'https://merchant.example';
+  const client = {
+    async createInvoice(row) {
+      sent.push(row);
+      return {id: '441', url: terminal + '/bill/441'};
+    },
+    async invoice() {
+      const row = sent[0];
+      return {id:'441', orderid:row.ref, clientid:row.client, pay_amount:'3999.00', paymentid:paid?'501':null};
+    },
+    async payment() {
+      const row = sent[0];
+      return {id:'501', orderid:row.ref, clientid:row.client, pay_amount:'3999.00', status:'success', refund_amount:'0.00'};
+    },
+  };
+  const payment = {mode:'paykeeper-live', terminal, client, method:'', fiscalProfile:'service_full_no_vat'};
+  const {app, put} = setup(t, 'production', 'MyCourseRoomBot', {
+    payment, now:()=>now, config:{environment:'paykeeper-live'},
+  });
+  const approve = offer => put({...draft, status:'approved', effectiveFrom:'2026-12-17', validUntil:'2026-12-18',
+    documents:{privacy:'Политика',consent:'Согласие',offer}},'legal-approved.json');
+  async function queue(id) {
+    const act = (action,input) => app.handle(id,action,input,{...privateChat(id),user:{id}});
+    await act(confirm(await act('start')));
+    await act('checkout');
+    const order = app.store.pendingOrder(id);
+    await act('buy-role:' + order.id + ':athlete');
+    const terms = await act('provider-athlete:' + order.id);
+    assert.match(terms.text,offerText);
+    await act(confirm(terms));
+    await act('input','fixture@example.invalid');
+  }
+  approve('Оферта 1');
+  await app.payments.reconcile();
+  await queue(61);
+  now += 1000;
+  approve('Оферта 2');
+  await queue(62);
+  await app.payments.reconcile();
+  assert.deepEqual(sent.map(row=>row.owner_id),[62]);
+  assert.equal(app.store.one('SELECT issue_attempted FROM learning_provider_invoices WHERE owner_id=61').issue_attempted,0);
+  assert.equal(app.store.one('SELECT count(*) n FROM enrollments').n,0);
+  now += 16000;
+  paid = true;
+  await app.payments.reconcile();
+  await app.payments.refresh(62,sent[0].order_id);
+  assert.equal(sent.length,1);
+  assert.equal(app.store.one('SELECT count(*) n FROM payments').n,1);
+  assert.equal(app.store.one('SELECT count(*) n FROM enrollments').n,1);
+  assert.equal(app.family.access(62).order_id,sent[0].order_id);
+  assert.equal(app.family.access(61),undefined);
+  assert.equal(app.store.one("SELECT count(*) n FROM outbox WHERE kind='payment'").n,1);
+});
